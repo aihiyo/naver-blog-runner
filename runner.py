@@ -1101,10 +1101,15 @@ def main() -> int:
         return run_once(cfg, dry_run=False, use_git=use_git, only=args.only)
 
     log(f"감시 모드 시작 (주기 {cfg.get('poll_seconds', 60)}초). Ctrl+C 로 종료.")
+    self_path = Path(__file__).resolve()
+    self_mtime = self_path.stat().st_mtime
     while True:
         try:
             if use_git:
                 git_pull()
+                if self_path.stat().st_mtime != self_mtime:
+                    log("runner.py 가 업데이트되어 자동 재시작합니다.")
+                    return 42
             code = run_once(cfg, dry_run=False, use_git=use_git, only=args.only)
             if code == 2:
                 log("로그인이 필요해 감시를 멈춥니다. 로그인 후 다시 실행해 주세요.", "ERROR")
