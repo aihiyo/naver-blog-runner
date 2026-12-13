@@ -325,16 +325,16 @@ STICKER_BUTTON_SELECTORS = [
     "button[class*='sticker']",
 ]
 STICKER_ITEM_SELECTORS = [
-    ".se-sidebar-element img",
     ".se-sidebar-element button",
-    ".se-panel-tab-content img",
     ".se-panel-tab-content button",
     ".se-sticker-list button",
-    ".se-sticker-list img",
     ".se-sticker-item button",
+    "[class*='sticker'] li button",
+    ".se-sidebar-element img",
+    ".se-panel-tab-content img",
+    ".se-sticker-list img",
     ".se-sticker-item img",
     "[class*='sticker'] li img",
-    "[class*='sticker'] li button",
 ]
 
 
@@ -643,6 +643,7 @@ class NaverWriter:
                 for idx, item in enumerate(block.get("items", []), start=1):
                     self.page.keyboard.type(f"{idx}) {item}", delay=self.typed)
                     self.page.keyboard.press("Enter")
+                self.page.keyboard.press("Enter")
             elif t == "sticker":
                 self.page.keyboard.press("Enter")
                 sleep_ms(80)
