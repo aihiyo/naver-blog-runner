@@ -756,6 +756,19 @@ class NaverWriter:
         return warnings
 
     # -- tags ------------------------------------------------------------
+    def append_body_tags(self, frame, tags: list[str]) -> None:
+        clean_tags = [("#" + str(t).lstrip("#").strip().replace(" ", "")) for t in tags if str(t).strip()]
+        if not clean_tags:
+            return
+        self.page.keyboard.press("Enter")
+        sleep_ms(120)
+        for tag in clean_tags:
+            self.page.keyboard.type(tag, delay=self.typed)
+            self.page.keyboard.press("Space")
+            sleep_ms(90)
+        self.page.keyboard.press("Enter")
+        sleep_ms(120)
+
     def set_tags(self, frame, tags: list[str]) -> list[str]:
         warnings: list[str] = []
         if not tags:
@@ -932,6 +945,8 @@ def process_job(writer: NaverWriter, job: dict, path: Path) -> dict:
         else:
             result["shot"] = screenshot(page, job_id, "publish-failed")
     else:
+        if tags:
+            writer.append_body_tags(frame, tags)
         ok, warns = writer.save_draft(frame)
         result["warnings"] += warns
         if ok:
@@ -944,10 +959,6 @@ def process_job(writer: NaverWriter, job: dict, path: Path) -> dict:
                     (RESULTS / f"{job_id}.tags.txt").write_text(" ".join(tags), encoding="utf-8")
                 except OSError:
                     pass
-                result["warnings"].append(
-                    "임시저장에는 태그가 들어가지 않습니다. 발행할 때 태그칸에 붙여넣으세요: "
-                    + " ".join(tags)
-                )
         else:
             result["shot"] = screenshot(page, job_id, "draft-failed")
 
