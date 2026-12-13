@@ -1,18 +1,34 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
 
-rem 새 작업이 올라올 때까지 계속 대기하며 처리합니다.
-rem 한 번만 돌리려면 아래 줄의 --watch 를 지우세요.
-
-python -m pip install -q -r requirements.txt
-python runner.py --check
-if errorlevel 2 (
-  echo.
-  echo 열린 크롬 창에서 네이버 로그인을 먼저 해주세요.
+echo [1/3] Checking Python...
+python --version >nul 2>&1
+if errorlevel 1 (
+  echo [ERROR] Python is not installed or not in PATH.
+  echo Please install Python 3.10+ from https://www.python.org/downloads/ and check "Add python.exe to PATH".
   pause
   exit /b 1
 )
 
+echo [2/3] Installing requirements...
+python -m pip install -q -r requirements.txt
+if errorlevel 1 (
+  echo [ERROR] pip install failed.
+  pause
+  exit /b 1
+)
+
+echo [3/3] Checking Chrome connection and Naver login...
+python runner.py --check
+if errorlevel 1 (
+  echo.
+  echo Launching Chrome... Please log in to Naver in that window, then run run.bat again.
+  call start_chrome.bat
+  pause
+  exit /b 1
+)
+
+echo.
+echo [READY] Watching for jobs... (Press Ctrl+C to stop)
 python runner.py --watch
 pause
