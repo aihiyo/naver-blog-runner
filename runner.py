@@ -595,10 +595,8 @@ class NaverWriter:
                     return True
             texts = frame.query_selector_all(".se-component.se-text .se-text-paragraph")
             if texts:
-                texts[-1].scroll_into_view_if_needed()
                 texts[-1].click()
-                self.page.keyboard.press("Control+End")
-                sleep_ms(150)
+                sleep_ms(120)
                 return True
         except Exception:
             return False
@@ -722,12 +720,10 @@ class NaverWriter:
                                     for c_idx, val in enumerate(row):
                                         if c_idx >= len(row_cells):
                                             break
-                                        row_cells[c_idx].scroll_into_view_if_needed()
-                                        sleep_ms(60)
                                         row_cells[c_idx].click()
-                                        sleep_ms(140)
+                                        sleep_ms(120)
                                         self._human_type(str(val))
-                                        sleep_ms(100)
+                                        sleep_ms(90)
                                 self._wait(200)
                                 self.page.keyboard.press("Escape")
                                 sleep_ms(150)
