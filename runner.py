@@ -551,11 +551,12 @@ class NaverWriter:
         deadline = time.time() + self.cfg.get("image_wait_ms", 6000) / 1000.0
         while time.time() < deadline:
             if self._count_images(frame) > before:
-                log("이미지가 본문에 들어갔습니다.")
-                self._wait(600)
+                log("이미지가 본문에 들어갔습니다. 렌더링 안정화 대기 중...")
+                self._wait(2500)
                 return True
             sleep_ms(400)
         log("이미지 업로드 확인이 늦습니다. 화면을 한 번 봐 주세요.", "WARN")
+        self._wait(1500)
         return True
 
     def _count_images(self, frame) -> int:
@@ -565,12 +566,36 @@ class NaverWriter:
             return 0
 
     def _caret_after_last_image(self, frame) -> bool:
-        """이미지 아래 문단으로 커서를 옮긴다. SE ONE 은 보통 이미지 뒤에 빈 문단을 만든다."""
+        """문서의 가장 마지막 블록(이미지·표·인용구·스티커 포함) 바로 아래로 커서를 옮긴다."""
         try:
             self.page.keyboard.press("Escape")
-            sleep_ms(150)
+            sleep_ms(200)
+            comps = frame.query_selector_all(".se-components-document > .se-component")
+            if comps:
+                last_comp = comps[-1]
+                try:
+                    last_comp.scroll_into_view_if_needed()
+                    sleep_ms(120)
+                except Exception:
+                    pass
+                cls = last_comp.get_attribute("class") or ""
+                if "se-text" in cls:
+                    ps = last_comp.query_selector_all(".se-text-paragraph")
+                    if ps:
+                        ps[-1].click()
+                        self.page.keyboard.press("Control+End")
+                        sleep_ms(150)
+                        return True
+                box = last_comp.bounding_box()
+                if box:
+                    self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 28)
+                    sleep_ms(200)
+                    self.page.keyboard.press("Control+End")
+                    sleep_ms(150)
+                    return True
             texts = frame.query_selector_all(".se-component.se-text .se-text-paragraph")
             if texts:
+                texts[-1].scroll_into_view_if_needed()
                 texts[-1].click()
                 self.page.keyboard.press("Control+End")
                 sleep_ms(150)
@@ -601,26 +626,8 @@ class NaverWriter:
                 ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구")
                 if ok:
                     self._human_type(block.get("text", ""))
-                    self._wait(200)
-                    # 인용구 밖으로 빠져나오기: Escape 후 아래 방향키 + 마지막 일반 본문 클릭
-                    self.page.keyboard.press("Escape")
-                    sleep_ms(150)
-                    self.page.keyboard.press("ArrowDown")
-                    sleep_ms(150)
-                    self.page.keyboard.press("ArrowDown")
-                    sleep_ms(150)
-                    try:
-                        texts = [
-                            e
-                            for e in frame.query_selector_all(".se-component.se-text .se-text-paragraph")
-                            if e.is_visible()
-                        ]
-                        if texts:
-                            texts[-1].click()
-                            self.page.keyboard.press("Control+End")
-                            sleep_ms(150)
-                    except Exception:
-                        pass
+                    self._wait(250)
+                    self._caret_after_last_image(frame)
                     self.page.keyboard.press("Enter")
                 else:
                     warnings.append("인용구 컴포넌트를 찾지 못해 굵은 문단으로 대체했습니다.")
@@ -649,10 +656,16 @@ class NaverWriter:
                     if items:
                         idx = max(0, min(int(block.get("index", 0)), len(items) - 1))
                         try:
+                            items[idx].scroll_into_view_if_needed()
                             items[idx].click()
-                            self._wait(400)
-                            self.page.keyboard.press("Escape")
-                            self._wait(200)
+                            self._wait(600)
+                            close_btn = self._first_visible(frame, [".se-sidebar-close", "button[class*='sidebar'][class*='close']"])
+                            if close_btn:
+                                close_btn.click()
+                            else:
+                                self.page.keyboard.press("Escape")
+                            self._wait(250)
+                            self._caret_after_last_image(frame)
                             self.page.keyboard.press("Enter")
                         except Exception as exc:
                             warnings.append(f"스티커 선택 중 오류: {exc}")
@@ -696,10 +709,12 @@ class NaverWriter:
                                     for c_idx, val in enumerate(row):
                                         if c_idx >= len(row_cells):
                                             break
+                                        row_cells[c_idx].scroll_into_view_if_needed()
+                                        sleep_ms(60)
                                         row_cells[c_idx].click()
-                                        sleep_ms(120)
+                                        sleep_ms(140)
                                         self._human_type(str(val))
-                                        sleep_ms(80)
+                                        sleep_ms(100)
                                 self._wait(200)
                                 self.page.keyboard.press("Escape")
                                 sleep_ms(150)
