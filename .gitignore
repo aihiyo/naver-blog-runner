@@ -1,0 +1,14 @@
+# 실행 기록·임시 파일
+logs/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 크롬 프로필(로그인 세션)은 절대 저장소에 넣지 않습니다
+chrome-profile/
+*.local.json
+
+# OS
+Thumbs.db
+.DS_Store

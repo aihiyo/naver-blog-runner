@@ -1,0 +1,907 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+네이버 블로그 자동 발행 러너 (미니 PC용)
+
+- 미니 PC에 이미 로그인된 크롬(원격 디버깅 포트 9222)에 붙어서 동작합니다.
+  그래서 네이버 로그인·캡차를 이 프로그램이 다시 통과할 필요가 없습니다.
+- 저장소의 jobs/pending/*.json 을 읽어 제목·본문·이미지·태그를 넣고
+  작업 JSON 의 "mode" 에 따라 임시저장(draft) 또는 발행(publish) 합니다.
+- 처리한 작업은 jobs/done/ 으로 옮기고 결과를 jobs/results/ 에 남긴 뒤 git push 합니다.
+
+사용법
+    python runner.py                 # 대기 작업을 한 번 처리하고 종료
+    python runner.py --watch         # 주기적으로 git pull 하며 계속 대기
+    python runner.py --check         # 크롬 연결·로그인 상태만 확인
+    python runner.py --list          # 대기 작업 목록만 출력
+    python runner.py --once --no-git # git 없이 로컬 폴더만으로 시험
+
+주의
+    기본값은 임시저장입니다. 작업 JSON 에 "mode": "publish" 라고 적어야 실제 발행됩니다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+JOBS = ROOT / "jobs"
+PENDING = JOBS / "pending"
+DONE = JOBS / "done"
+FAILED = JOBS / "failed"
+RESULTS = JOBS / "results"
+ASSETS = JOBS / "assets"
+LOGS = ROOT / "logs"
+
+DEFAULT_CONFIG = {
+    "chrome_debug_url": "http://127.0.0.1:9222",
+    "profile_dir": "",              # 크롬을 직접 띄울 때만 사용 (비워두면 자동)
+    "default_blog_id": "moonikotin",
+    "typing_delay_ms": 22,          # 글자 사이 지연
+    "action_delay_ms": 350,         # 클릭 사이 지연
+    "image_wait_ms": 6000,          # 이미지 업로드 대기
+    "publish_wait_ms": 2500,        # 발행 후 대기
+    "poll_seconds": 60,             # --watch 주기
+    "keep_browser_open": True,
+    "headless_when_launching": False,
+    "git_enabled": True,
+}
+
+
+# ---------------------------------------------------------------- 로그 / 유틸
+
+def log(msg: str, level: str = "INFO") -> None:
+    line = f"[{datetime.now().strftime('%H:%M:%S')}] {level:<7} {msg}"
+    print(line, flush=True)
+    try:
+        LOGS.mkdir(parents=True, exist_ok=True)
+        with open(LOGS / "runner.log", "a", encoding="utf-8") as fp:
+            fp.write(f"{datetime.now().isoformat(timespec='seconds')} {level} {msg}\n")
+    except OSError:
+        pass
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    path = ROOT / "config.json"
+    if path.exists():
+        try:
+            cfg.update(json.loads(path.read_text(encoding="utf-8")))
+        except json.JSONDecodeError as exc:
+            log(f"config.json 을 읽지 못했습니다({exc}). 기본값으로 진행합니다.", "WARN")
+    if not cfg.get("profile_dir"):
+        cfg["profile_dir"] = str(Path.home() / ".naver-blog-runner" / "chrome-profile")
+    return cfg
+
+
+def now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def sleep_ms(ms: int) -> None:
+    time.sleep(max(0, ms) / 1000.0)
+
+
+# ---------------------------------------------------------------- git
+
+def run_git(args: list[str], timeout: int = 120) -> tuple[int, str]:
+    try:
+        out = subprocess.run(
+            ["git", *args], cwd=str(ROOT), capture_output=True, text=True, timeout=timeout
+        )
+        text = (out.stdout or "") + (out.stderr or "")
+        return out.returncode, text.strip()
+    except FileNotFoundError:
+        return 127, "git 이 설치되어 있지 않습니다."
+    except subprocess.TimeoutExpired:
+        return 124, "git 명령이 시간 초과됐습니다."
+
+
+def git_pull() -> None:
+    code, text = run_git(["pull", "--rebase", "--autostash"])
+    if code == 0:
+        log("git pull 완료" + (f" ({text.splitlines()[0]})" if text else ""))
+    else:
+        log(f"git pull 실패 — 로컬 작업은 그대로 진행합니다: {text.splitlines()[-1] if text else code}", "WARN")
+
+
+def git_commit_push(message: str) -> None:
+    run_git(["add", "-A"])
+    code, text = run_git(["commit", "-m", message])
+    if code != 0 and "nothing to commit" not in text:
+        log(f"git commit 실패: {text.splitlines()[-1] if text else code}", "WARN")
+        return
+    code, text = run_git(["push"])
+    if code == 0:
+        log("git push 완료")
+    else:
+        log(
+            "git push 실패 — 결과 파일은 jobs/results/ 에 남아 있습니다. "
+            f"미니 PC에서 GitHub 로그인(gh auth login)을 한 번 해두면 해결됩니다. ({text.splitlines()[-1] if text else code})",
+            "WARN",
+        )
+
+
+# ---------------------------------------------------------------- 작업 파일
+
+def load_jobs() -> list[Path]:
+    if not PENDING.exists():
+        return []
+    jobs = sorted(p for p in PENDING.glob("*.json") if p.is_file())
+    return jobs
+
+
+def read_job(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("작업 JSON 은 객체여야 합니다.")
+    data.setdefault("id", path.stem)
+    data.setdefault("account", data.get("blog_id") or "")
+    data.setdefault("mode", "draft")
+    data.setdefault("category", "")
+    data.setdefault("tags", [])
+    data.setdefault("body", [])
+    if data["mode"] not in ("draft", "publish"):
+        raise ValueError(f'mode 는 "draft" 또는 "publish" 여야 합니다. (지금: {data["mode"]})')
+    return data
+
+
+def normalize_blocks(job: dict) -> list[dict]:
+    """본문을 블록 리스트로 정규화한다. 문자열만 있는 배열도 받아준다."""
+    blocks: list[dict] = []
+    for raw in job.get("body") or []:
+        if isinstance(raw, str):
+            blocks.append({"type": "p", "text": raw})
+            continue
+        if not isinstance(raw, dict):
+            continue
+        t = (raw.get("type") or "p").lower()
+        if t in ("p", "para", "text", "paragraph"):
+            blocks.append({"type": "p", "text": str(raw.get("text", ""))})
+        elif t in ("h", "h2", "subtitle", "heading"):
+            blocks.append({"type": "h", "text": str(raw.get("text", ""))})
+        elif t in ("quote", "q"):
+            blocks.append({"type": "quote", "text": str(raw.get("text", ""))})
+        elif t in ("list", "ol", "ul"):
+            items = raw.get("items") or []
+            blocks.append({"type": "list", "items": [str(i) for i in items]})
+        elif t in ("table",):
+            rows = raw.get("rows") or []
+            blocks.append({"type": "table", "rows": [[str(c) for c in r] for r in rows]})
+        elif t in ("image", "img", "photo"):
+            files = raw.get("files") or ([raw["file"]] if raw.get("file") else [])
+            blocks.append({"type": "image", "files": [str(f) for f in files]})
+        else:
+            blocks.append({"type": "p", "text": str(raw.get("text", ""))})
+    return blocks
+
+
+def resolve_asset(rel: str) -> Path:
+    p = Path(rel)
+    if p.is_absolute():
+        return p
+    for base in (ROOT, JOBS, ASSETS):
+        cand = base / rel
+        if cand.exists():
+            return cand
+    return JOBS / rel
+
+
+# ---------------------------------------------------------------- 브라우저
+
+class Browser:
+    """기존 크롬에 CDP 로 붙는다. 실패하면 설치된 크롬을 직접 띄운다."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self._pw = None
+        self.browser = None
+        self.context = None
+        self.page = None
+
+    def open(self) -> "Browser":
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise SystemExit(
+                "playwright 가 설치되어 있지 않습니다. 먼저 실행해 주세요:\n"
+                "    python -m pip install -r requirements.txt"
+            )
+
+        self._pw = sync_playwright().start()
+        url = self.cfg["chrome_debug_url"]
+        try:
+            self.browser = self._pw.chromium.connect_over_cdp(url, timeout=15000)
+            self.context = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
+            log(f"크롬에 연결했습니다 (CDP {url})")
+        except Exception as exc:
+            log(f"CDP 연결 실패({type(exc).__name__}). 크롬을 직접 띄웁니다.", "WARN")
+            self.context = self._pw.chromium.launch_persistent_context(
+                user_data_dir=self.cfg["profile_dir"],
+                channel="chrome",
+                headless=bool(self.cfg.get("headless_when_launching")),
+                args=["--start-maximized"],
+                viewport=None,
+            )
+            self.browser = None
+            log("새 크롬 창을 띄웠습니다. 이 창에서 네이버에 한 번 로그인해 두세요.")
+
+        self.page = self._pick_page()
+        return self
+
+    def _pick_page(self):
+        pages = [p for p in self.context.pages if not p.is_closed()]
+        for p in pages:
+            if p.url.startswith("http") and "naver.com" in p.url:
+                return p
+        if pages:
+            return pages[0]
+        return self.context.new_page()
+
+    def close(self) -> None:
+        try:
+            if self.browser is None and self.context is not None:
+                self.context.close()
+        except Exception:
+            pass
+        try:
+            if self.browser is not None:
+                self.browser.close()
+        except Exception:
+            pass
+        try:
+            if self._pw is not None:
+                self._pw.stop()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- 네이버 에디터
+
+LOGIN_HOSTS = ("nid.naver.com", "nidlogin.naver.com")
+
+TITLE_SELECTORS = [
+    ".se-documentTitle .se-text-paragraph",
+    ".se-title-text .se-text-paragraph",
+    ".se-documentTitle",
+    ".se-title-text",
+    "[data-placeholder='제목']",
+]
+BODY_SELECTORS = [
+    ".se-component.se-text .se-text-paragraph",
+    ".se-component-content .se-text-paragraph",
+    ".se-text-paragraph",
+]
+IMAGE_BUTTON_SELECTORS = [
+    "[data-name='image'] button",
+    ".se-toolbar-item-image button",
+    ".se-image-toolbar-button",
+    "button[class*='image']",
+]
+QUOTE_BUTTON_SELECTORS = [
+    "[data-name='quote'] button",
+    ".se-toolbar-item-quote button",
+    "button[class*='quote']",
+]
+TABLE_BUTTON_SELECTORS = [
+    "[data-name='table'] button",
+    ".se-toolbar-item-table button",
+    "button[class*='table']",
+]
+
+
+class LoginRequired(RuntimeError):
+    pass
+
+
+class NaverWriter:
+    def __init__(self, page, cfg: dict):
+        self.page = page
+        self.cfg = cfg
+        self.typed = self.cfg.get("typing_delay_ms", 22) / 1000.0
+        self.gap = self.cfg.get("action_delay_ms", 350)
+        self.page.on("dialog", self._on_dialog)
+
+    # -- helpers ---------------------------------------------------------
+    def _on_dialog(self, dialog):
+        # 네이버 에디터는 저장/발행 확인을 alert / confirm 으로 띄우는 경우가 있다.
+        try:
+            log(f"대화상자 처리: {dialog.message[:60]}")
+            dialog.accept()
+        except Exception:
+            pass
+
+    def _wait(self, ms: int) -> None:
+        sleep_ms(ms)
+
+    def _first(self, frame, selectors):
+        for sel in selectors:
+            try:
+                el = frame.query_selector(sel)
+            except Exception:
+                el = None
+            if el:
+                return el
+        return None
+
+    def _first_visible(self, frame, selectors):
+        for sel in selectors:
+            try:
+                for el in frame.query_selector_all(sel):
+                    try:
+                        if el.is_visible():
+                            return el
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        return None
+
+    def _editor_frame(self, timeout_s: float = 25.0):
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if any(h in self.page.url for h in LOGIN_HOSTS):
+                raise LoginRequired("네이버 로그인 화면으로 넘어갔습니다.")
+            for frame in self.page.frames:
+                try:
+                    if frame.query_selector(".se-title-text, .se-documentTitle, .se-component"):
+                        return frame
+                except Exception:
+                    continue
+            sleep_ms(400)
+        return None
+
+    # -- open ------------------------------------------------------------
+    def open_write_page(self, blog_id: str):
+        candidates = [
+            f"https://blog.naver.com/{blog_id}/postwrite",
+            f"https://blog.naver.com/PostWriteForm.naver?blogId={blog_id}&Redirect=Write",
+        ]
+        last_error = None
+        for url in candidates:
+            try:
+                log(f"글쓰기 페이지를 엽니다: {url}")
+                self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                self._wait(int(self.gap * 4))
+                frame = self._editor_frame()
+                if frame:
+                    log("에디터를 찾았습니다.")
+                    return frame
+                last_error = f"에디터를 찾지 못했습니다. ({self.page.url})"
+            except LoginRequired:
+                raise
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+        raise RuntimeError(f"글쓰기 페이지를 열지 못했습니다. {last_error}")
+
+    # -- typing ----------------------------------------------------------
+    def _focus_title(self, frame):
+        el = self._first_visible(frame, TITLE_SELECTORS)
+        if not el:
+            raise RuntimeError("제목 입력칸을 찾지 못했습니다.")
+        el.click()
+        self._wait(self.gap)
+
+    def _focus_body(self, frame):
+        els = []
+        for sel in BODY_SELECTORS:
+            try:
+                els = [e for e in frame.query_selector_all(sel) if e.is_visible()]
+            except Exception:
+                els = []
+            if els:
+                break
+        if not els:
+            raise RuntimeError("본문 입력칸을 찾지 못했습니다.")
+        els[-1].click()
+        self._wait(self.gap)
+
+    def type_title(self, frame, title: str) -> None:
+        self._focus_title(frame)
+        self.page.keyboard.type(title, delay=self.typed)
+        self._wait(self.gap)
+
+    def type_lines(self, text: str) -> None:
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            if line:
+                self.page.keyboard.type(line, delay=self.typed)
+            if i < len(lines) - 1:
+                self.page.keyboard.press("Enter")
+                sleep_ms(60)
+
+    def _bold(self) -> None:
+        self.page.keyboard.press("Control+b")
+        sleep_ms(80)
+
+    def _press_button(self, frame, selectors, name: str) -> bool:
+        el = self._first_visible(frame, selectors)
+        if el:
+            try:
+                el.click()
+                self._wait(self.gap)
+                return True
+            except Exception as exc:
+                log(f"{name} 버튼 클릭 실패: {exc}", "WARN")
+        try:
+            btn = frame.get_by_role("button", name=name)
+            if btn.count():
+                btn.first.click()
+                self._wait(self.gap)
+                return True
+        except Exception:
+            pass
+        try:
+            loc = frame.get_by_text(name, exact=False)
+            if loc.count():
+                loc.first.click()
+                self._wait(self.gap)
+                return True
+        except Exception:
+            pass
+        return False
+
+    # -- images ----------------------------------------------------------
+    def insert_images(self, frame, paths: list[Path]) -> bool:
+        files = [str(p) for p in paths if p and p.exists()]
+        if not files:
+            log("이미지 파일을 찾지 못했습니다.", "WARN")
+            return False
+        before = self._count_images(frame)
+        try:
+            with self.page.expect_file_chooser(timeout=8000) as fc_info:
+                if not self._press_button(frame, IMAGE_BUTTON_SELECTORS, "사진"):
+                    raise RuntimeError("사진 버튼을 찾지 못했습니다.")
+            chooser = fc_info.value
+            chooser.set_files(files)
+            log(f"이미지 {len(files)}장 업로드 시작")
+        except Exception as exc:
+            log(f"이미지 업로드 실패({type(exc).__name__}: {exc}). 이미지는 건너뜁니다.", "WARN")
+            return False
+
+        deadline = time.time() + self.cfg.get("image_wait_ms", 6000) / 1000.0
+        while time.time() < deadline:
+            if self._count_images(frame) > before:
+                log("이미지가 본문에 들어갔습니다.")
+                self._wait(600)
+                return True
+            sleep_ms(400)
+        log("이미지 업로드 확인이 늦습니다. 화면을 한 번 봐 주세요.", "WARN")
+        return True
+
+    def _count_images(self, frame) -> int:
+        try:
+            return len(frame.query_selector_all(".se-component-image, .se-image, img.se-image"))
+        except Exception:
+            return 0
+
+    # -- blocks ----------------------------------------------------------
+    def write_blocks(self, frame, blocks: list[dict]) -> list[str]:
+        warnings: list[str] = []
+        self._focus_body(frame)
+        for block in blocks:
+            t = block["type"]
+            if t == "p":
+                self.type_lines(block.get("text", ""))
+                self.page.keyboard.press("Enter")
+            elif t == "h":
+                self._bold()
+                self.type_lines(block.get("text", ""))
+                self._bold()
+                self.page.keyboard.press("Enter")
+            elif t == "quote":
+                ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구")
+                if ok:
+                    self.type_lines(block.get("text", ""))
+                    self.page.keyboard.press("Enter")
+                    self.page.keyboard.press("Enter")
+                else:
+                    warnings.append("인용구 컴포넌트를 찾지 못해 굵은 문단으로 대체했습니다.")
+                    self._bold()
+                    self.type_lines(block.get("text", ""))
+                    self._bold()
+                    self.page.keyboard.press("Enter")
+            elif t == "list":
+                for idx, item in enumerate(block.get("items", []), start=1):
+                    self.page.keyboard.type(f"{idx}) {item}", delay=self.typed)
+                    self.page.keyboard.press("Enter")
+            elif t == "table":
+                ok = self._press_button(frame, TABLE_BUTTON_SELECTORS, "표")
+                if ok:
+                    warnings.append("표는 행·열 선택 창이 떠서 자동 입력이 안 될 수 있습니다. 화면 확인이 필요합니다.")
+                    self._wait(1500)
+                    self.page.keyboard.press("Escape")
+                else:
+                    warnings.append("표 컴포넌트를 찾지 못해 항목별 문장으로 대체했습니다.")
+                    for row in block.get("rows", []):
+                        self.page.keyboard.type(" · ".join(row), delay=self.typed)
+                        self.page.keyboard.press("Enter")
+            elif t == "image":
+                paths = [resolve_asset(f) for f in block.get("files", [])]
+                missing = [str(p) for p in paths if not p.exists()]
+                if missing:
+                    warnings.append(f"이미지 파일 없음: {', '.join(missing)}")
+                self.insert_images(frame, [p for p in paths if p.exists()])
+                self._focus_body(frame)
+            self._wait(120)
+        return warnings
+
+    # -- tags ------------------------------------------------------------
+    def set_tags(self, frame, tags: list[str]) -> list[str]:
+        warnings: list[str] = []
+        if not tags:
+            return warnings
+        tag_input = self._first_visible(
+            frame,
+            [
+                "input[placeholder*='태그']",
+                ".se-tag-input input",
+                "[class*='tagInput'] input",
+                "[class*='tag_input'] input",
+            ],
+        )
+        if not tag_input:
+            warnings.append("태그 입력칸을 찾지 못했습니다. 발행 화면에서 직접 넣어 주세요: " + " ".join(tags))
+            return warnings
+        for tag in tags:
+            clean = tag.lstrip("#").strip()
+            if not clean:
+                continue
+            try:
+                tag_input.click()
+                tag_input.type(clean, delay=self.typed)
+                self.page.keyboard.press("Enter")
+                sleep_ms(120)
+            except Exception as exc:
+                warnings.append(f"태그 '{clean}' 입력 실패: {type(exc).__name__}")
+        return warnings
+
+    # -- save / publish --------------------------------------------------
+    def save_draft(self, frame) -> tuple[bool, list[str]]:
+        warnings: list[str] = []
+        clicked = self._press_button(frame, ["button[class*='save']", ".se-save-button"], "임시저장")
+        if not clicked:
+            return False, ["임시저장 버튼을 찾지 못했습니다."]
+        self._wait(1500)
+        # 저장 확인 팝업
+        for name in ("저장", "확인", "예"):
+            try:
+                btn = frame.get_by_role("button", name=name, exact=True)
+                if btn.count():
+                    btn.first.click()
+                    self._wait(1500)
+                    break
+            except Exception:
+                continue
+        self._wait(1200)
+        return True, warnings
+
+    def publish(self, frame, category: str = "", tags: list[str] | None = None) -> tuple[bool, str, list[str]]:
+        warnings: list[str] = []
+        opened = self._press_button(
+            frame, ["button[class*='publish']", ".se-publish-button", "[data-name='publish']"], "발행"
+        )
+        if not opened:
+            return False, "", ["발행 버튼을 찾지 못했습니다."]
+        self._wait(1800)
+
+        if category:
+            if not self._select_category(frame, category):
+                warnings.append(f"카테고리 '{category}' 자동 선택 실패. 기본 카테고리로 발행됩니다.")
+
+        # 태그는 발행 패널이 열린 뒤에만 입력칸이 생긴다.
+        warnings += self.set_tags(frame, tags or [])
+
+        confirm = self._first_visible(
+            frame,
+            ["button[class*='publish'] button", ".se-publish-panel button", "[class*='publishPanel'] button"],
+        )
+        try:
+            loc = frame.get_by_role("button", name="발행", exact=True)
+            if loc.count() >= 1:
+                # 마지막 '발행' 이 최종 버튼인 경우가 많다.
+                loc.last.click()
+            elif confirm:
+                confirm.click()
+            else:
+                warnings.append("최종 발행 버튼을 찾지 못했습니다.")
+                return False, "", warnings
+        except Exception as exc:
+            return False, "", warnings + [f"최종 발행 클릭 실패: {type(exc).__name__}"]
+
+        self._wait(self.cfg.get("publish_wait_ms", 2500))
+        url = self.page.url
+        for _ in range(15):
+            if "postwrite" not in url and "PostWriteForm" not in url:
+                break
+            self._wait(1000)
+            url = self.page.url
+        return True, url, warnings
+
+    def _select_category(self, frame, category: str) -> bool:
+        # 1) 네이티브 select
+        try:
+            for sel in frame.query_selector_all("select"):
+                labels = []
+                for opt in sel.query_selector_all("option"):
+                    labels.append((opt.inner_text() or "").strip())
+                if category in labels:
+                    sel.select_option(label=category)
+                    return True
+        except Exception:
+            pass
+        # 2) 커스텀 드롭다운
+        try:
+            opener = self._first_visible(frame, ["[class*='category'] button", "[class*='categorySelect']"])
+            if opener:
+                opener.click()
+                self._wait(700)
+                opt = frame.get_by_text(category, exact=True)
+                if opt.count():
+                    opt.first.click()
+                    self._wait(500)
+                    return True
+        except Exception:
+            pass
+        return False
+
+
+# ---------------------------------------------------------------- 작업 실행
+
+def screenshot(page, job_id: str, tag: str) -> str:
+    try:
+        RESULTS.mkdir(parents=True, exist_ok=True)
+        path = RESULTS / f"{job_id}-{tag}.png"
+        page.screenshot(path=str(path), full_page=False)
+        return str(path.relative_to(ROOT))
+    except Exception:
+        return ""
+
+
+def process_job(writer: NaverWriter, job: dict, path: Path) -> dict:
+    job_id = str(job["id"])
+    blog_id = job.get("account") or job.get("blog_id")
+    mode = job.get("mode", "draft")
+    result = {
+        "id": job_id,
+        "account": blog_id,
+        "mode": mode,
+        "status": "failed",
+        "startedAt": now_iso(),
+        "finishedAt": "",
+        "url": "",
+        "warnings": [],
+    }
+    log(f"작업 시작: {job_id} ({blog_id}, {mode})")
+
+    if not blog_id:
+        result["warnings"].append("account(블로그 아이디)가 없습니다.")
+        result["finishedAt"] = now_iso()
+        return result
+
+    blocks = normalize_blocks(job)
+    if not job.get("title"):
+        result["warnings"].append("title 이 비어 있습니다.")
+        result["finishedAt"] = now_iso()
+        return result
+
+    page = writer.page
+    frame = writer.open_write_page(blog_id)
+
+    writer.type_title(frame, str(job["title"]))
+    result["warnings"] += writer.write_blocks(frame, blocks)
+
+    tags = [str(t) for t in (job.get("tags") or [])]
+
+    if mode == "publish":
+        ok, url, warns = writer.publish(frame, str(job.get("category") or ""), tags)
+        result["warnings"] += warns
+        result["url"] = url
+        if ok:
+            result["status"] = "published"
+            log(f"발행 요청 완료: {url}")
+        else:
+            result["shot"] = screenshot(page, job_id, "publish-failed")
+    else:
+        ok, warns = writer.save_draft(frame)
+        result["warnings"] += warns
+        if ok:
+            result["status"] = "drafted"
+            log("임시저장 완료")
+            if tags:
+                result["tagsToApply"] = tags
+                try:
+                    RESULTS.mkdir(parents=True, exist_ok=True)
+                    (RESULTS / f"{job_id}.tags.txt").write_text(" ".join(tags), encoding="utf-8")
+                except OSError:
+                    pass
+                result["warnings"].append(
+                    "임시저장에는 태그가 들어가지 않습니다. 발행할 때 태그칸에 붙여넣으세요: "
+                    + " ".join(tags)
+                )
+        else:
+            result["shot"] = screenshot(page, job_id, "draft-failed")
+
+    result["finishedAt"] = now_iso()
+    return result
+
+
+def move_job(path: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    dest = target / path.name
+    if dest.exists():
+        dest = target / f"{path.stem}-{datetime.now().strftime('%H%M%S')}{path.suffix}"
+    path.replace(dest)
+
+
+def write_result(result: dict) -> Path:
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    out = RESULTS / f"{result['id']}.json"
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
+def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "") -> int:
+    jobs = load_jobs()
+    if only:
+        jobs = [p for p in jobs if p.stem == only or p.name == only]
+    if not jobs:
+        log("대기 중인 작업이 없습니다. (jobs/pending/ 이 비어 있음)")
+        return 0
+
+    log(f"대기 작업 {len(jobs)}건")
+    for p in jobs:
+        try:
+            job = read_job(p)
+        except Exception as exc:
+            log(f"작업 파일을 읽지 못했습니다: {p.name} ({exc})", "ERROR")
+            move_job(p, FAILED)
+            continue
+        if dry_run:
+            print(json.dumps(job, ensure_ascii=False, indent=2)[:1200])
+            continue
+
+        browser = Browser(cfg).open()
+        writer = NaverWriter(browser.page, cfg)
+        try:
+            result = process_job(writer, job, p)
+        except LoginRequired as exc:
+            log(f"로그인이 필요합니다: {exc}", "ERROR")
+            result = {
+                "id": job["id"],
+                "account": job.get("account"),
+                "mode": job.get("mode"),
+                "status": "login_required",
+                "startedAt": now_iso(),
+                "finishedAt": now_iso(),
+                "warnings": ["미니 PC 크롬에서 네이버에 로그인한 뒤 다시 실행해 주세요."],
+                "shot": screenshot(browser.page, str(job["id"]), "login"),
+            }
+        except Exception as exc:
+            log(f"작업 실패: {job['id']} — {type(exc).__name__}: {exc}", "ERROR")
+            traceback.print_exc()
+            result = {
+                "id": job["id"],
+                "account": job.get("account"),
+                "mode": job.get("mode"),
+                "status": "failed",
+                "startedAt": now_iso(),
+                "finishedAt": now_iso(),
+                "warnings": [f"{type(exc).__name__}: {exc}"],
+                "shot": screenshot(browser.page, str(job["id"]), "error"),
+            }
+        finally:
+            if not cfg.get("keep_browser_open", True):
+                browser.close()
+
+        out = write_result(result)
+        log(f"결과 저장: {out.relative_to(ROOT)} ({result['status']})")
+
+        if result["status"] in ("published", "drafted"):
+            move_job(p, DONE)
+        elif result["status"] == "login_required":
+            # 로그인만 하면 되므로 대기 폴더에 그대로 둔다.
+            pass
+        else:
+            move_job(p, FAILED)
+
+        if use_git:
+            git_commit_push(f"runner: {job['id']} {result['status']}")
+
+        if result["status"] == "login_required":
+            log("로그인 후 다시 실행하면 같은 작업을 이어서 처리합니다.", "WARN")
+            return 2
+    return 0
+
+
+def check(cfg: dict, blog_id: str) -> int:
+    browser = Browser(cfg).open()
+    writer = NaverWriter(browser.page, cfg)
+    try:
+        frame = writer.open_write_page(blog_id)
+        print("")
+        print("✅ 크롬 연결과 네이버 로그인이 정상입니다.")
+        print(f"   - 현재 페이지: {browser.page.url}")
+        print(f"   - 에디터 프레임: {'찾음' if frame else '없음'}")
+        print(f"   - 제목칸: {'찾음' if writer._first_visible(frame, TITLE_SELECTORS) else '없음'}")
+        print(f"   - 본문칸: {'찾음' if writer._first_visible(frame, BODY_SELECTORS) else '없음'}")
+        print("")
+        print("이 창은 그대로 두고, 터미널에서 python runner.py 를 실행하면 됩니다.")
+        return 0
+    except LoginRequired:
+        print("")
+        print("❌ 네이버 로그인이 필요합니다.")
+        print("   방금 열린 크롬 창에서 blog.naver.com 에 로그인한 뒤 다시 실행해 주세요.")
+        return 2
+    except Exception as exc:
+        print(f"❌ 확인 실패: {type(exc).__name__}: {exc}")
+        return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="네이버 블로그 자동 발행 러너")
+    parser.add_argument("--watch", action="store_true", help="주기적으로 대기하며 계속 실행")
+    parser.add_argument("--once", action="store_true", help="한 번만 처리하고 종료 (기본)")
+    parser.add_argument("--check", action="store_true", help="크롬 연결·로그인 상태 확인")
+    parser.add_argument("--list", action="store_true", help="대기 작업 목록")
+    parser.add_argument("--dry-run", action="store_true", help="브라우저 없이 작업 JSON 만 출력")
+    parser.add_argument("--no-git", action="store_true", help="git pull/push 를 하지 않음")
+    parser.add_argument("--only", default="", help="특정 작업 파일만 처리 (확장자 제외 id)")
+    parser.add_argument("--blog", default="", help="--check 에서 사용할 블로그 아이디")
+    args = parser.parse_args()
+
+    cfg = load_config()
+    use_git = bool(cfg.get("git_enabled", True)) and not args.no_git
+
+    if args.list:
+        jobs = load_jobs()
+        if not jobs:
+            print("대기 작업 없음")
+        for p in jobs:
+            try:
+                job = read_job(p)
+                print(f"- {p.name} | {job.get('account')} | {job.get('mode')} | {job.get('title', '')[:40]}")
+            except Exception as exc:
+                print(f"- {p.name} | 읽기 실패: {exc}")
+        return 0
+
+    if args.check:
+        return check(cfg, args.blog or cfg["default_blog_id"])
+
+    if args.dry_run:
+        return run_once(cfg, dry_run=True, use_git=False, only=args.only)
+
+    if use_git:
+        git_pull()
+
+    if not args.watch:
+        return run_once(cfg, dry_run=False, use_git=use_git, only=args.only)
+
+    log(f"감시 모드 시작 (주기 {cfg.get('poll_seconds', 60)}초). Ctrl+C 로 종료.")
+    while True:
+        try:
+            if use_git:
+                git_pull()
+            code = run_once(cfg, dry_run=False, use_git=use_git, only=args.only)
+            if code == 2:
+                log("로그인이 필요해 감시를 멈춥니다. 로그인 후 다시 실행해 주세요.", "ERROR")
+                return 2
+        except KeyboardInterrupt:
+            log("사용자가 중단했습니다.")
+            return 0
+        except Exception as exc:
+            log(f"반복 중 오류: {type(exc).__name__}: {exc}", "ERROR")
+        time.sleep(int(cfg.get("poll_seconds", 60)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

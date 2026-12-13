@@ -1,0 +1,18 @@
+{
+  "id": "example-2026-12-14-example",
+  "account": "moonikotin",
+  "mode": "draft",
+  "category": "",
+  "title": "예시 작업 — 이 파일은 복사해서 쓰세요",
+  "tags": ["#예시태그", "#두번째태그"],
+  "body": [
+    { "type": "p", "text": "첫 문단입니다.\n줄바꿈은 이렇게 넣습니다." },
+    { "type": "h", "text": "소제목은 이렇게" },
+    { "type": "p", "text": "본문 문단입니다. 문단 사이는 블록을 나눠 주세요." },
+    { "type": "quote", "text": "인용구는 글당 0~1개" },
+    { "type": "p", "text": "이미지는 jobs/assets 폴더에 올리고 아래처럼 부릅니다." },
+    { "type": "image", "files": ["jobs/assets/example.jpg"] },
+    { "type": "list", "items": ["번호목록 첫째", "번호목록 둘째"] }
+  ],
+  "notes": "러너는 notes를 무시합니다. 작업 설명을 적어두는 칸입니다."
+}

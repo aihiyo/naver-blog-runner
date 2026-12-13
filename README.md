@@ -1,0 +1,126 @@
+# naver-blog-runner
+
+미니 PC의 **이미 로그인된 크롬**에 붙어서, 저장소에 올라온 작업 JSON을 네이버 블로그에
+임시저장하거나 발행하는 러너입니다.
+
+- 네이버 로그인·캡차를 이 프로그램이 다시 뚫지 않습니다. 미니 PC 크롬에 남아 있는 세션을 그대로 씁니다.
+- 기본 동작은 **임시저장**입니다. 작업 JSON에 `"mode": "publish"`라고 적어야 실제 발행됩니다.
+- 처리 결과는 `jobs/results/`에 JSON으로 남고, 작업 파일은 `jobs/done/`으로 옮겨집니다.
+
+---
+
+## 미니 PC에서 3단계
+
+### ① 받아서 설치
+
+```bat
+git clone https://github.com/aihiyo/naver-blog-runner.git
+cd naver-blog-runner
+python -m pip install -r requirements.txt
+```
+
+> 비공개 저장소라 처음 clone 할 때 GitHub 로그인 창이 한 번 뜹니다.
+> `gh`를 쓴다면 `gh auth login` 후 `gh auth setup-git`을 먼저 해두면 편합니다.
+> 파이썬은 3.10 이상이면 됩니다.
+
+### ② 크롬을 디버깅 모드로 켜기
+
+`start_chrome.bat`을 더블클릭하세요. 전용 프로필(`%LOCALAPPDATA%\NaverBlogRunner\chrome-profile`)로
+크롬이 열리고, **이 창에서 blog.naver.com에 로그인**해 두면 다음부터는 그대로 유지됩니다.
+
+- 로그인은 딱 한 번입니다.
+- 러너를 쓰는 동안 이 크롬 창은 닫지 마세요. (닫으면 연결이 끊깁니다)
+- 평소 쓰는 크롬과 프로필이 분리되어 있어서 즐겨찾기·확장 프로그램은 따로입니다.
+
+Mac / Linux 는 `start_chrome.sh` 를 쓰세요.
+
+```bash
+chmod +x start_chrome.sh && ./start_chrome.sh
+```
+
+### ③ 실행
+
+```bat
+python runner.py --check    :: 연결·로그인 확인 (처음 한 번)
+python runner.py            :: 대기 작업 한 번 처리
+python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
+```
+
+`--check`에서 `✅ 크롬 연결과 네이버 로그인이 정상입니다`가 나오면 준비 끝입니다.
+
+---
+
+## 작업 JSON
+
+`jobs/pending/` 에 아래 형식으로 파일을 올리면 러너가 처리합니다.
+
+```json
+{
+  "id": "2026-12-14-moonikotin-example",
+  "account": "moonikotin",
+  "mode": "draft",
+  "category": "",
+  "title": "제목을 여기에",
+  "tags": ["#태그1", "#태그2"],
+  "body": [
+    { "type": "p", "text": "첫 문단입니다.\n줄바꿈은 이렇게 넣습니다." },
+    { "type": "h", "text": "소제목 (굵게)" },
+    { "type": "p", "text": "본문..." },
+    { "type": "quote", "text": "인용구는 0~1개" },
+    { "type": "image", "files": ["jobs/assets/사진1.jpg"] },
+    { "type": "list", "items": ["번호목록 1", "번호목록 2"] },
+    { "type": "table", "rows": [["항목", "값"], ["습도", "40%"]] }
+  ]
+}
+```
+
+| 필드 | 설명 |
+| --- | --- |
+| `id` | 작업 이름. 결과 파일 이름이 됩니다. |
+| `account` | 블로그 아이디 (`moonikotin`, `pksrh` 등) |
+| `mode` | `draft`(임시저장, 기본) 또는 `publish`(실제 발행) |
+| `category` | 비우면 그 블로그의 기본 카테고리 |
+| `tags` | `#` 포함해도 되고 빼도 됩니다. **발행 모드에서만 자동 입력**되고, 임시저장이면 `jobs/results/{id}.tags.txt`에 따로 남습니다. |
+| `body` | 위 블록들의 배열. 문자열만 넣어도 문단으로 처리됩니다. |
+| `notes` | 사람이 읽는 메모. 러너는 무시합니다. |
+
+`jobs/example-job.json`에 실제 예시가 있습니다.
+
+---
+
+## 결과 확인
+
+| 파일 | 내용 |
+| --- | --- |
+| `jobs/results/{id}.json` | 상태(`published` / `drafted` / `failed` / `login_required`), 주소, 경고 목록 |
+| `jobs/results/{id}.png` | 실패했을 때 그 순간 화면 (원인 파악용) |
+| `jobs/done/` | 처리가 끝난 작업 |
+| `jobs/failed/` | 처리에 실패한 작업 (고친 뒤 pending으로 다시 옮기면 됩니다) |
+| `logs/runner.log` | 실행 기록 |
+
+`failed`나 `login_required`는 작업을 `jobs/pending/`에 그대로 두거나 되돌려 놓고 원인을 고친 뒤 다시 실행하면 됩니다.
+
+---
+
+## 자주 막히는 곳
+
+| 증상 | 해결 |
+| --- | --- |
+| `playwright 가 설치되어 있지 않습니다` | `python -m pip install -r requirements.txt` |
+| CDP 연결 실패 후 새 창이 뜸 | `start_chrome.bat`으로 켠 크롬이 떠 있는지 확인. 9222 포트를 다른 프로그램이 쓰면 `config.json`의 `chrome_debug_url`을 `http://127.0.0.1:9223` 등으로 바꾸고 bat 파일의 포트도 같이 바꿉니다. |
+| `login_required` | 열린 크롬 창에서 네이버 로그인 후 다시 실행. (로그인만 하면 같은 작업을 이어서 처리합니다) |
+| 발행 버튼을 찾지 못함 | 네이버가 에디터를 개편했을 수 있습니다. `jobs/results/`의 png를 보고 알려주면 선택자를 고쳐 드립니다. |
+| 이미지가 안 들어감 | 사진 버튼 이름이 바뀌었을 수 있습니다. 같은 방식으로 png 확인. |
+| git push 실패 | 결과 파일은 로컬에 남아 있으니 작업에는 지장이 없습니다. 미니 PC에서 `gh auth login` 한 번. |
+
+`--dry-run`으로 브라우저 없이 작업 JSON만 확인할 수 있고,
+`--no-git`으로 git 없이 폴더만으로 시험할 수 있습니다.
+`--only 2026-12-13-moonikotin-boiler-away-mode` 처럼 한 건만 골라 돌릴 수도 있습니다.
+
+---
+
+## 안전 수칙
+
+- 이 저장소는 **비공개**입니다. 비밀번호·토큰·쿠키는 저장소에 넣지 않습니다. 로그인 세션은 크롬 프로필에만 있습니다.
+- `mode`를 `publish`로 바꾸는 순간 실제로 글이 공개됩니다. 처음에는 `draft`로 한 번 돌려 결과를 눈으로 확인하세요.
+- `jobs/results/*.png`에는 블로그 화면이 찍힙니다. 저장소가 비공개라도 남에게 보여줄 화면은 아닙니다.

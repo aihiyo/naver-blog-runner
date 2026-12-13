@@ -1,0 +1,12 @@
+{
+  "chrome_debug_url": "http://127.0.0.1:9222",
+  "default_blog_id": "moonikotin",
+  "typing_delay_ms": 22,
+  "action_delay_ms": 350,
+  "image_wait_ms": 6000,
+  "publish_wait_ms": 2500,
+  "poll_seconds": 60,
+  "keep_browser_open": true,
+  "headless_when_launching": false,
+  "git_enabled": true
+}
