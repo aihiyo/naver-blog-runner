@@ -527,11 +527,14 @@ class NaverWriter:
         self.page.keyboard.press("Control+b")
         sleep_ms(80)
 
-    def _press_button(self, frame, selectors, name: str) -> bool:
+    def _press_button(self, frame, selectors, name: str, *, js_click: bool = False) -> bool:
         el = self._first_visible(frame, selectors)
         if el:
             try:
-                el.click()
+                if js_click:
+                    el.evaluate("e => e.click()")
+                else:
+                    el.click()
                 self._wait(self.gap)
                 return True
             except Exception as exc:
@@ -539,7 +542,10 @@ class NaverWriter:
         try:
             btn = frame.get_by_role("button", name=name)
             if btn.count():
-                btn.first.click()
+                if js_click:
+                    btn.first.evaluate("e => e.click()")
+                else:
+                    btn.first.click()
                 self._wait(self.gap)
                 return True
         except Exception:
@@ -547,7 +553,10 @@ class NaverWriter:
         try:
             loc = frame.get_by_text(name, exact=False)
             if loc.count():
-                loc.first.click()
+                if js_click:
+                    loc.first.evaluate("e => e.click()")
+                else:
+                    loc.first.click()
                 self._wait(self.gap)
                 return True
         except Exception:
@@ -590,25 +599,10 @@ class NaverWriter:
             return 0
 
     def _caret_after_last_image(self, frame) -> bool:
-        """문서의 가장 마지막 블록(이미지·표·인용구·스티커 포함) 바로 아래로 커서를 옮긴다."""
+        """미리 만들어 둔 마지막 일반 본문 문단으로 커서를 옮긴다."""
         try:
             self.page.keyboard.press("Escape")
-            sleep_ms(200)
-            comps = frame.query_selector_all(".se-components-document > .se-component")
-            if comps:
-                last_comp = comps[-1]
-                cls = last_comp.get_attribute("class") or ""
-                if "se-text" in cls:
-                    ps = last_comp.query_selector_all(".se-text-paragraph")
-                    if ps:
-                        ps[-1].click()
-                        sleep_ms(120)
-                        return True
-                box = last_comp.bounding_box()
-                if box:
-                    self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 28)
-                    sleep_ms(150)
-                    return True
+            sleep_ms(120)
             texts = frame.query_selector_all(".se-component.se-text .se-text-paragraph")
             if texts:
                 texts[-1].click()
@@ -641,7 +635,7 @@ class NaverWriter:
                 sleep_ms(80)
                 self.page.keyboard.press("ArrowUp")
                 sleep_ms(80)
-                ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구")
+                ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구", js_click=True)
                 if ok:
                     self._human_type(block.get("text", ""))
                     self._wait(250)
@@ -663,7 +657,7 @@ class NaverWriter:
                 sleep_ms(80)
                 self.page.keyboard.press("ArrowUp")
                 sleep_ms(80)
-                ok = self._press_button(frame, STICKER_BUTTON_SELECTORS, "스티커")
+                ok = self._press_button(frame, STICKER_BUTTON_SELECTORS, "스티커", js_click=True)
                 if ok:
                     self._wait(700)
                     items = []
@@ -705,7 +699,7 @@ class NaverWriter:
                 sleep_ms(80)
                 rows = block.get("rows", [])
                 before_tables = len(frame.query_selector_all(".se-table-content, .se-component.se-table"))
-                ok = self._press_button(frame, TABLE_BUTTON_SELECTORS, "표")
+                ok = self._press_button(frame, TABLE_BUTTON_SELECTORS, "표", js_click=True)
                 if ok:
                     self._wait(600)
                     # 행·열 선택 팝업이 뜬 경우 확인 버튼 시도
@@ -761,6 +755,10 @@ class NaverWriter:
                         self.page.keyboard.type(" · ".join(row), delay=self.typed)
                         self.page.keyboard.press("Enter")
             elif t == "image":
+                self.page.keyboard.press("Enter")
+                sleep_ms(80)
+                self.page.keyboard.press("ArrowUp")
+                sleep_ms(80)
                 paths = [resolve_asset(f) for f in block.get("files", [])]
                 missing = [str(p) for p in paths if not p.exists()]
                 if missing:
