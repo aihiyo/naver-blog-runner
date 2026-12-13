@@ -80,7 +80,10 @@ def load_config() -> dict:
         except json.JSONDecodeError as exc:
             log(f"config.json 을 읽지 못했습니다({exc}). 기본값으로 진행합니다.", "WARN")
     if not cfg.get("profile_dir"):
-        cfg["profile_dir"] = str(Path.home() / ".naver-blog-runner" / "chrome-profile")
+        if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+            cfg["profile_dir"] = str(Path(os.environ["LOCALAPPDATA"]) / "NaverBlogRunner" / "chrome-profile")
+        else:
+            cfg["profile_dir"] = str(Path.home() / ".naver-blog-runner" / "chrome-profile")
     return cfg
 
 
