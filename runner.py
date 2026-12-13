@@ -171,6 +171,8 @@ def normalize_blocks(job: dict) -> list[dict]:
             blocks.append({"type": "h", "text": str(raw.get("text", ""))})
         elif t in ("quote", "q"):
             blocks.append({"type": "quote", "text": str(raw.get("text", ""))})
+        elif t in ("sticker", "emo", "emoticon"):
+            blocks.append({"type": "sticker", "index": int(raw.get("index", 0))})
         elif t in ("list", "ol", "ul"):
             items = raw.get("items") or []
             blocks.append({"type": "list", "items": [str(i) for i in items]})
@@ -300,6 +302,18 @@ TABLE_BUTTON_SELECTORS = [
     "[data-name='table'] button",
     ".se-toolbar-item-table button",
     "button[class*='table']",
+]
+STICKER_BUTTON_SELECTORS = [
+    "[data-name='sticker'] button",
+    ".se-toolbar-item-sticker button",
+    "button[class*='sticker']",
+]
+STICKER_ITEM_SELECTORS = [
+    ".se-sticker-list button",
+    ".se-sticker-item button",
+    ".se-sticker-item",
+    "[class*='sticker'] li button",
+    "[class*='sticker'] li img",
 ]
 
 
@@ -533,15 +547,87 @@ class NaverWriter:
                 for idx, item in enumerate(block.get("items", []), start=1):
                     self.page.keyboard.type(f"{idx}) {item}", delay=self.typed)
                     self.page.keyboard.press("Enter")
+            elif t == "sticker":
+                ok = self._press_button(frame, STICKER_BUTTON_SELECTORS, "스티커")
+                if ok:
+                    self._wait(700)
+                    items = []
+                    for sel in STICKER_ITEM_SELECTORS:
+                        try:
+                            found = frame.query_selector_all(sel)
+                        except Exception:
+                            found = []
+                        if found:
+                            items = [el for el in found if el.is_visible()]
+                            if items:
+                                break
+                    if items:
+                        idx = max(0, min(int(block.get("index", 0)), len(items) - 1))
+                        try:
+                            items[idx].click()
+                            self._wait(400)
+                            self.page.keyboard.press("Escape")
+                            self._wait(200)
+                            self.page.keyboard.press("Enter")
+                        except Exception as exc:
+                            warnings.append(f"스티커 선택 중 오류: {exc}")
+                            self.page.keyboard.press("Escape")
+                    else:
+                        warnings.append("스티커 목록을 찾지 못해 건너뛰었습니다.")
+                        self.page.keyboard.press("Escape")
+                else:
+                    warnings.append("스티커 버튼을 찾지 못해 건너뛰었습니다.")
             elif t == "table":
+                rows = block.get("rows", [])
+                before_tables = len(frame.query_selector_all(".se-table-content, .se-component.se-table"))
                 ok = self._press_button(frame, TABLE_BUTTON_SELECTORS, "표")
                 if ok:
-                    warnings.append("표는 행·열 선택 창이 떠서 자동 입력이 안 될 수 있습니다. 화면 확인이 필요합니다.")
-                    self._wait(1500)
-                    self.page.keyboard.press("Escape")
+                    self._wait(600)
+                    # 행·열 선택 팝업이 뜬 경우 확인 버튼 시도
+                    confirm_btn = self._first_visible(
+                        frame,
+                        [
+                            ".se-popup-table button[type='submit']",
+                            ".se-popup button.se-popup-button-confirm",
+                            "button[class*='confirm']",
+                        ],
+                    )
+                    if confirm_btn:
+                        try:
+                            confirm_btn.click()
+                            self._wait(500)
+                        except Exception:
+                            pass
+                    tables = frame.query_selector_all(".se-table-content, .se-component.se-table")
+                    if len(tables) > before_tables and rows:
+                        last_tbl = tables[-1]
+                        cells = last_tbl.query_selector_all("td, .se-table-cell")
+                        if cells:
+                            try:
+                                cells[0].click()
+                                self._wait(150)
+                                for r_idx, row in enumerate(rows):
+                                    for c_idx, val in enumerate(row):
+                                        self.page.keyboard.type(str(val), delay=self.typed)
+                                        if not (r_idx == len(rows) - 1 and c_idx == len(row) - 1):
+                                            self.page.keyboard.press("Tab")
+                                            self._wait(60)
+                                self._wait(200)
+                                self.page.keyboard.press("Escape")
+                                self._focus_body(frame)
+                            except Exception as exc:
+                                warnings.append(f"표 셀 입력 중 오류: {exc}")
+                        else:
+                            warnings.append("표 셀을 찾지 못해 화면 확인이 필요합니다.")
+                    else:
+                        warnings.append("표가 자동 삽입되지 않아 문장으로 대체했습니다.")
+                        self.page.keyboard.press("Escape")
+                        for row in rows:
+                            self.page.keyboard.type(" · ".join(row), delay=self.typed)
+                            self.page.keyboard.press("Enter")
                 else:
                     warnings.append("표 컴포넌트를 찾지 못해 항목별 문장으로 대체했습니다.")
-                    for row in block.get("rows", []):
+                    for row in rows:
                         self.page.keyboard.type(" · ".join(row), delay=self.typed)
                         self.page.keyboard.press("Enter")
             elif t == "image":
