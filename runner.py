@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -107,11 +108,22 @@ def run_git(args: list[str], timeout: int = 120) -> tuple[int, str]:
 
 
 def git_pull() -> None:
+    run_git(["rebase", "--abort"])
+    run_git(["merge", "--abort"])
     code, text = run_git(["pull", "--rebase", "--autostash"])
     if code == 0:
         log("git pull 완료" + (f" ({text.splitlines()[0]})" if text else ""))
-    else:
-        log(f"git pull 실패 — 로컬 작업은 그대로 진행합니다: {text.splitlines()[-1] if text else code}", "WARN")
+        return
+    log(f"git pull 충돌 감지 — 원격 최신 상태로 복구합니다: {text.splitlines()[-1] if text else code}", "WARN")
+    run_git(["rebase", "--abort"])
+    run_git(["merge", "--abort"])
+    f_code, _ = run_git(["fetch", "origin"])
+    if f_code == 0:
+        r_code, _ = run_git(["reset", "--hard", "origin/main"])
+        if r_code == 0:
+            log("origin/main 으로 복구 완료")
+            return
+    log("원격 복구 실패 — 로컬 작업으로 진행합니다.", "WARN")
 
 
 def git_commit_push(message: str) -> None:
@@ -393,6 +405,7 @@ class NaverWriter:
                 frame = self._editor_frame()
                 if frame:
                     log("에디터를 찾았습니다.")
+                    self._dismiss_draft_restore_popup(frame)
                     return frame
                 last_error = f"에디터를 찾지 못했습니다. ({self.page.url})"
             except LoginRequired:
@@ -401,7 +414,47 @@ class NaverWriter:
                 last_error = f"{type(exc).__name__}: {exc}"
         raise RuntimeError(f"글쓰기 페이지를 열지 못했습니다. {last_error}")
 
+    def _dismiss_draft_restore_popup(self, frame) -> None:
+        """'작성 중인 글이 있습니다' 이어쓰기 팝업이 뜨면 자동으로 취소를 누른다."""
+        self._wait(700)
+        for sel in (
+            ".se-popup-alert-confirm .se-popup-button-cancel",
+            ".se-popup-button-cancel",
+        ):
+            btn = self._first_visible(frame, [sel])
+            if btn:
+                try:
+                    btn.click()
+                    log("기존 작성 중 글 불러오기 팝업을 '취소' 처리했습니다.")
+                    self._wait(400)
+                    return
+                except Exception:
+                    pass
+        try:
+            txt = frame.get_by_text("작성 중인 글이 있습니다", exact=False)
+            if txt.count() and txt.first.is_visible():
+                cancel_btn = frame.get_by_role("button", name="취소", exact=True)
+                if cancel_btn.count():
+                    cancel_btn.first.click()
+                    log("기존 작성 중 글 불러오기 팝업을 '취소' 처리했습니다.")
+                    self._wait(400)
+        except Exception:
+            pass
+
     # -- typing ----------------------------------------------------------
+    def _human_type(self, text: str) -> None:
+        i = 0
+        n = len(text)
+        base = max(12, int(self.typed * 1000))
+        while i < n:
+            step = random.randint(2, 5)
+            chunk = text[i : i + step]
+            delay_ms = random.randint(max(10, int(base * 0.6)), int(base * 1.9))
+            self.page.keyboard.type(chunk, delay=delay_ms)
+            i += step
+            if random.random() < 0.15:
+                sleep_ms(random.randint(40, 140))
+
     def _focus_title(self, frame):
         el = self._first_visible(frame, TITLE_SELECTORS)
         if not el:
@@ -425,17 +478,17 @@ class NaverWriter:
 
     def type_title(self, frame, title: str) -> None:
         self._focus_title(frame)
-        self.page.keyboard.type(title, delay=self.typed)
+        self._human_type(title)
         self._wait(self.gap)
 
     def type_lines(self, text: str) -> None:
         lines = text.split("\n")
         for i, line in enumerate(lines):
             if line:
-                self.page.keyboard.type(line, delay=self.typed)
+                self._human_type(line)
             if i < len(lines) - 1:
                 self.page.keyboard.press("Enter")
-                sleep_ms(60)
+                sleep_ms(random.randint(70, 190))
 
     def _bold(self) -> None:
         self.page.keyboard.press("Control+b")
