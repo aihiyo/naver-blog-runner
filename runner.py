@@ -521,15 +521,19 @@ class NaverWriter:
     def write_blocks(self, frame, blocks: list[dict]) -> list[str]:
         warnings: list[str] = []
         self._focus_body(frame)
-        for block in blocks:
+        for idx, block in enumerate(blocks):
             t = block["type"]
             if t == "p":
                 self.type_lines(block.get("text", ""))
                 self.page.keyboard.press("Enter")
+                self.page.keyboard.press("Enter")
             elif t == "h":
+                if idx > 0:
+                    self.page.keyboard.press("Enter")
                 self._bold()
                 self.type_lines(block.get("text", ""))
                 self._bold()
+                self.page.keyboard.press("Enter")
                 self.page.keyboard.press("Enter")
             elif t == "quote":
                 ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구")
