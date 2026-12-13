@@ -623,6 +623,10 @@ class NaverWriter:
                 self.page.keyboard.press("Enter")
                 self.page.keyboard.press("Enter")
             elif t == "quote":
+                self.page.keyboard.press("Enter")
+                sleep_ms(80)
+                self.page.keyboard.press("ArrowUp")
+                sleep_ms(80)
                 ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구")
                 if ok:
                     self._human_type(block.get("text", ""))
@@ -640,6 +644,10 @@ class NaverWriter:
                     self.page.keyboard.type(f"{idx}) {item}", delay=self.typed)
                     self.page.keyboard.press("Enter")
             elif t == "sticker":
+                self.page.keyboard.press("Enter")
+                sleep_ms(80)
+                self.page.keyboard.press("ArrowUp")
+                sleep_ms(80)
                 ok = self._press_button(frame, STICKER_BUTTON_SELECTORS, "스티커")
                 if ok:
                     self._wait(700)
@@ -676,6 +684,10 @@ class NaverWriter:
                 else:
                     warnings.append("스티커 버튼을 찾지 못해 건너뛰었습니다.")
             elif t == "table":
+                self.page.keyboard.press("Enter")
+                sleep_ms(80)
+                self.page.keyboard.press("ArrowUp")
+                sleep_ms(80)
                 rows = block.get("rows", [])
                 before_tables = len(frame.query_selector_all(".se-table-content, .se-component.se-table"))
                 ok = self._press_button(frame, TABLE_BUTTON_SELECTORS, "표")
