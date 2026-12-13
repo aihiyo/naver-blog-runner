@@ -1,5 +1,9 @@
 {
   "chrome_debug_url": "http://127.0.0.1:9222",
+  "account_ports": {
+    "moonikotin": 9222,
+    "pksrh": 9223
+  },
   "default_blog_id": "moonikotin",
   "typing_delay_ms": 22,
   "action_delay_ms": 350,

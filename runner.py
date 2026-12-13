@@ -223,7 +223,7 @@ class Browser:
         self.page = None
         self.owns_browser = False  # 내가 띄운 크롬만 닫는다
 
-    def open(self) -> "Browser":
+    def open(self, debug_url: str | None = None, profile_dir: str | None = None) -> "Browser":
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
@@ -233,7 +233,8 @@ class Browser:
             )
 
         self._pw = sync_playwright().start()
-        url = self.cfg["chrome_debug_url"]
+        url = debug_url or self.cfg["chrome_debug_url"]
+        pdir = profile_dir or self.cfg["profile_dir"]
         try:
             self.browser = self._pw.chromium.connect_over_cdp(url, timeout=15000)
             self.context = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
@@ -241,7 +242,7 @@ class Browser:
         except Exception as exc:
             log(f"CDP 연결 실패({type(exc).__name__}). 크롬을 직접 띄웁니다.", "WARN")
             self.context = self._pw.chromium.launch_persistent_context(
-                user_data_dir=self.cfg["profile_dir"],
+                user_data_dir=pdir,
                 channel="chrome",
                 headless=bool(self.cfg.get("headless_when_launching")),
                 args=["--start-maximized"],
