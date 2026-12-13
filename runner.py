@@ -779,66 +779,70 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "") -> int:
         return 0
 
     log(f"대기 작업 {len(jobs)}건")
-    for p in jobs:
-        try:
-            job = read_job(p)
-        except Exception as exc:
-            log(f"작업 파일을 읽지 못했습니다: {p.name} ({exc})", "ERROR")
-            move_job(p, FAILED)
-            continue
-        if dry_run:
-            print(json.dumps(job, ensure_ascii=False, indent=2)[:1200])
-            continue
+    browser = None
+    try:
+        if not dry_run:
+            browser = Browser(cfg).open()
+            writer = NaverWriter(browser.page, cfg)
 
-        browser = Browser(cfg).open()
-        writer = NaverWriter(browser.page, cfg)
-        try:
-            result = process_job(writer, job, p)
-        except LoginRequired as exc:
-            log(f"로그인이 필요합니다: {exc}", "ERROR")
-            result = {
-                "id": job["id"],
-                "account": job.get("account"),
-                "mode": job.get("mode"),
-                "status": "login_required",
-                "startedAt": now_iso(),
-                "finishedAt": now_iso(),
-                "warnings": ["미니 PC 크롬에서 네이버에 로그인한 뒤 다시 실행해 주세요."],
-                "shot": screenshot(browser.page, str(job["id"]), "login"),
-            }
-        except Exception as exc:
-            log(f"작업 실패: {job['id']} — {type(exc).__name__}: {exc}", "ERROR")
-            traceback.print_exc()
-            result = {
-                "id": job["id"],
-                "account": job.get("account"),
-                "mode": job.get("mode"),
-                "status": "failed",
-                "startedAt": now_iso(),
-                "finishedAt": now_iso(),
-                "warnings": [f"{type(exc).__name__}: {exc}"],
-                "shot": screenshot(browser.page, str(job["id"]), "error"),
-            }
-        finally:
-            if not cfg.get("keep_browser_open", True):
-                browser.close()
-        out = write_result(result)
-        log(f"결과 저장: {out.relative_to(ROOT)} ({result['status']})")
+        for p in jobs:
+            try:
+                job = read_job(p)
+            except Exception as exc:
+                log(f"작업 파일을 읽지 못했습니다: {p.name} ({exc})", "ERROR")
+                move_job(p, FAILED)
+                continue
+            if dry_run:
+                print(json.dumps(job, ensure_ascii=False, indent=2)[:1200])
+                continue
 
-        if result["status"] in ("published", "drafted"):
-            move_job(p, DONE)
-        elif result["status"] == "login_required":
-            # 로그인만 하면 되므로 대기 폴더에 그대로 둔다.
-            pass
-        else:
-            move_job(p, FAILED)
+            try:
+                result = process_job(writer, job, p)
+            except LoginRequired as exc:
+                log(f"로그인이 필요합니다: {exc}", "ERROR")
+                result = {
+                    "id": job["id"],
+                    "account": job.get("account"),
+                    "mode": job.get("mode"),
+                    "status": "login_required",
+                    "startedAt": now_iso(),
+                    "finishedAt": now_iso(),
+                    "warnings": ["미니 PC 크롬에서 네이버에 로그인한 뒤 다시 실행해 주세요."],
+                    "shot": screenshot(browser.page, str(job["id"]), "login"),
+                }
+            except Exception as exc:
+                log(f"작업 실패: {job['id']} — {type(exc).__name__}: {exc}", "ERROR")
+                traceback.print_exc()
+                result = {
+                    "id": job["id"],
+                    "account": job.get("account"),
+                    "mode": job.get("mode"),
+                    "status": "failed",
+                    "startedAt": now_iso(),
+                    "finishedAt": now_iso(),
+                    "warnings": [f"{type(exc).__name__}: {exc}"],
+                    "shot": screenshot(browser.page, str(job["id"]), "error"),
+                }
+            out = write_result(result)
+            log(f"결과 저장: {out.relative_to(ROOT)} ({result['status']})")
 
-        if use_git:
-            git_commit_push(f"runner: {job['id']} {result['status']}")
+            if result["status"] in ("published", "drafted"):
+                move_job(p, DONE)
+            elif result["status"] == "login_required":
+                # 로그인만 하면 되므로 대기 폴더에 그대로 둔다.
+                pass
+            else:
+                move_job(p, FAILED)
 
-        if result["status"] == "login_required":
-            log("로그인 후 다시 실행하면 같은 작업을 이어서 처리합니다.", "WARN")
-            return 2
+            if use_git:
+                git_commit_push(f"runner: {job['id']} {result['status']}")
+
+            if result["status"] == "login_required":
+                log("로그인 후 다시 실행하면 같은 작업을 이어서 처리합니다.", "WARN")
+                return 2
+    finally:
+        if browser is not None and not cfg.get("keep_browser_open", True):
+            browser.close()
     return 0
 
 

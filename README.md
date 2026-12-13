@@ -38,6 +38,9 @@ Mac / Linux 는 `start_chrome.sh` 를 쓰세요.
 chmod +x start_chrome.sh && ./start_chrome.sh
 ```
 
+> GitHub 없이 USB로 옮길 때: 이 폴더를 통째로 복사해도 그대로 동작합니다.
+> `naver-blog-runner.bundle` 파일이 있으면 `git clone naver-blog-runner.bundle naver-blog-runner` 로 기록까지 함께 받을 수 있습니다.
+
 ### ③ 실행
 
 ```bat
@@ -116,6 +119,8 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 `--dry-run`으로 브라우저 없이 작업 JSON만 확인할 수 있고,
 `--no-git`으로 git 없이 폴더만으로 시험할 수 있습니다.
 `--only 2026-12-13-moonikotin-boiler-away-mode` 처럼 한 건만 골라 돌릴 수도 있습니다.
+
+브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(13항목).
 
 ---
 
