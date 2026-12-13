@@ -325,11 +325,16 @@ STICKER_BUTTON_SELECTORS = [
     "button[class*='sticker']",
 ]
 STICKER_ITEM_SELECTORS = [
+    ".se-sidebar-element img",
+    ".se-sidebar-element button",
+    ".se-panel-tab-content img",
+    ".se-panel-tab-content button",
     ".se-sticker-list button",
+    ".se-sticker-list img",
     ".se-sticker-item button",
-    ".se-sticker-item",
-    "[class*='sticker'] li button",
+    ".se-sticker-item img",
     "[class*='sticker'] li img",
+    "[class*='sticker'] li button",
 ]
 
 
@@ -595,8 +600,27 @@ class NaverWriter:
             elif t == "quote":
                 ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구")
                 if ok:
-                    self.type_lines(block.get("text", ""))
-                    self.page.keyboard.press("Enter")
+                    self._human_type(block.get("text", ""))
+                    self._wait(200)
+                    # 인용구 밖으로 빠져나오기: Escape 후 아래 방향키 + 마지막 일반 본문 클릭
+                    self.page.keyboard.press("Escape")
+                    sleep_ms(150)
+                    self.page.keyboard.press("ArrowDown")
+                    sleep_ms(150)
+                    self.page.keyboard.press("ArrowDown")
+                    sleep_ms(150)
+                    try:
+                        texts = [
+                            e
+                            for e in frame.query_selector_all(".se-component.se-text .se-text-paragraph")
+                            if e.is_visible()
+                        ]
+                        if texts:
+                            texts[-1].click()
+                            self.page.keyboard.press("Control+End")
+                            sleep_ms(150)
+                    except Exception:
+                        pass
                     self.page.keyboard.press("Enter")
                 else:
                     warnings.append("인용구 컴포넌트를 찾지 못해 굵은 문단으로 대체했습니다.")
@@ -662,24 +686,29 @@ class NaverWriter:
                     tables = frame.query_selector_all(".se-table-content, .se-component.se-table")
                     if len(tables) > before_tables and rows:
                         last_tbl = tables[-1]
-                        cells = last_tbl.query_selector_all("td, .se-table-cell")
-                        if cells:
+                        trs = last_tbl.query_selector_all("tr")
+                        if trs:
                             try:
-                                cells[0].click()
-                                self._wait(150)
                                 for r_idx, row in enumerate(rows):
+                                    if r_idx >= len(trs):
+                                        break
+                                    row_cells = trs[r_idx].query_selector_all("td, th, .se-table-cell")
                                     for c_idx, val in enumerate(row):
-                                        self.page.keyboard.type(str(val), delay=self.typed)
-                                        if not (r_idx == len(rows) - 1 and c_idx == len(row) - 1):
-                                            self.page.keyboard.press("Tab")
-                                            self._wait(60)
+                                        if c_idx >= len(row_cells):
+                                            break
+                                        row_cells[c_idx].click()
+                                        sleep_ms(120)
+                                        self._human_type(str(val))
+                                        sleep_ms(80)
                                 self._wait(200)
                                 self.page.keyboard.press("Escape")
-                                self._focus_body(frame)
+                                sleep_ms(150)
+                                self._caret_after_last_image(frame)
+                                self.page.keyboard.press("Enter")
                             except Exception as exc:
                                 warnings.append(f"표 셀 입력 중 오류: {exc}")
                         else:
-                            warnings.append("표 셀을 찾지 못해 화면 확인이 필요합니다.")
+                            warnings.append("표 행을 찾지 못해 화면 확인이 필요합니다.")
                     else:
                         warnings.append("표가 자동 삽입되지 않아 문장으로 대체했습니다.")
                         self.page.keyboard.press("Escape")
