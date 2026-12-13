@@ -490,8 +490,32 @@ class NaverWriter:
         self._human_type(title)
         self._wait(self.gap)
 
+    @staticmethod
+    def wrap_mobile_lines(text: str, max_chars: int = 16) -> list[str]:
+        out: list[str] = []
+        for raw in text.split("\n"):
+            raw = raw.strip()
+            if not raw:
+                out.append("")
+                continue
+            if len(raw) <= max_chars:
+                out.append(raw)
+                continue
+            words = raw.split(" ")
+            cur = ""
+            for w in words:
+                cand = f"{cur} {w}".strip() if cur else w
+                if len(cand) <= max_chars or not cur:
+                    cur = cand
+                else:
+                    out.append(cur)
+                    cur = w
+            if cur:
+                out.append(cur)
+        return out
+
     def type_lines(self, text: str) -> None:
-        lines = text.split("\n")
+        lines = self.wrap_mobile_lines(text, max_chars=16)
         for i, line in enumerate(lines):
             if line:
                 self._human_type(line)
@@ -573,24 +597,16 @@ class NaverWriter:
             comps = frame.query_selector_all(".se-components-document > .se-component")
             if comps:
                 last_comp = comps[-1]
-                try:
-                    last_comp.scroll_into_view_if_needed()
-                    sleep_ms(120)
-                except Exception:
-                    pass
                 cls = last_comp.get_attribute("class") or ""
                 if "se-text" in cls:
                     ps = last_comp.query_selector_all(".se-text-paragraph")
                     if ps:
                         ps[-1].click()
-                        self.page.keyboard.press("Control+End")
-                        sleep_ms(150)
+                        sleep_ms(120)
                         return True
                 box = last_comp.bounding_box()
                 if box:
                     self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 28)
-                    sleep_ms(200)
-                    self.page.keyboard.press("Control+End")
                     sleep_ms(150)
                     return True
             texts = frame.query_selector_all(".se-component.se-text .se-text-paragraph")
