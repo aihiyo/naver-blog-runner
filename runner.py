@@ -207,6 +207,7 @@ class Browser:
         self.browser = None
         self.context = None
         self.page = None
+        self.owns_browser = False  # 내가 띄운 크롬만 닫는다
 
     def open(self) -> "Browser":
         try:
@@ -233,6 +234,7 @@ class Browser:
                 viewport=None,
             )
             self.browser = None
+            self.owns_browser = True
             log("새 크롬 창을 띄웠습니다. 이 창에서 네이버에 한 번 로그인해 두세요.")
 
         self.page = self._pick_page()
@@ -248,16 +250,18 @@ class Browser:
         return self.context.new_page()
 
     def close(self) -> None:
-        try:
-            if self.browser is None and self.context is not None:
-                self.context.close()
-        except Exception:
-            pass
-        try:
-            if self.browser is not None:
-                self.browser.close()
-        except Exception:
-            pass
+        # 미니 PC의 크롬에 붙은 경우(CDP)에는 그 창을 닫지 않는다.
+        if self.owns_browser:
+            try:
+                if self.context is not None:
+                    self.context.close()
+            except Exception:
+                pass
+            try:
+                if self.browser is not None:
+                    self.browser.close()
+            except Exception:
+                pass
         try:
             if self._pw is not None:
                 self._pw.stop()
@@ -484,6 +488,21 @@ class NaverWriter:
         except Exception:
             return 0
 
+    def _caret_after_last_image(self, frame) -> bool:
+        """이미지 아래 문단으로 커서를 옮긴다. SE ONE 은 보통 이미지 뒤에 빈 문단을 만든다."""
+        try:
+            self.page.keyboard.press("Escape")
+            sleep_ms(150)
+            texts = frame.query_selector_all(".se-component.se-text .se-text-paragraph")
+            if texts:
+                texts[-1].click()
+                self.page.keyboard.press("Control+End")
+                sleep_ms(150)
+                return True
+        except Exception:
+            return False
+        return False
+
     # -- blocks ----------------------------------------------------------
     def write_blocks(self, frame, blocks: list[dict]) -> list[str]:
         warnings: list[str] = []
@@ -531,7 +550,8 @@ class NaverWriter:
                 if missing:
                     warnings.append(f"이미지 파일 없음: {', '.join(missing)}")
                 self.insert_images(frame, [p for p in paths if p.exists()])
-                self._focus_body(frame)
+                if not self._caret_after_last_image(frame):
+                    warnings.append("이미지 다음 문단 위치를 확신할 수 없습니다. 화면에서 위치를 확인하세요.")
             self._wait(120)
         return warnings
 
@@ -802,7 +822,6 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "") -> int:
         finally:
             if not cfg.get("keep_browser_open", True):
                 browser.close()
-
         out = write_result(result)
         log(f"결과 저장: {out.relative_to(ROOT)} ({result['status']})")
 
