@@ -1042,9 +1042,21 @@ class NaverWriter:
 
     def publish(self, frame, category: str = "", tags: list[str] | None = None) -> tuple[bool, str, list[str]]:
         warnings: list[str] = []
-        opened = self._press_button(
-            frame, ["button[class*='publish']", ".se-publish-button", "[data-name='publish']"], "발행"
-        )
+        targets = [frame, self.page] if frame else [self.page]
+        opened = False
+        for t in targets:
+            if self._press_button(
+                t,
+                [
+                    "button[class*='publish_btn']",
+                    "button[class*='publish']",
+                    ".se-publish-button",
+                    "[data-name='publish']",
+                ],
+                "발행",
+            ):
+                opened = True
+                break
         if not opened:
             return False, "", ["발행 버튼을 찾지 못했습니다."]
         self._wait(1800)
@@ -1054,24 +1066,46 @@ class NaverWriter:
                 warnings.append(f"카테고리 '{category}' 자동 선택 실패. 기본 카테고리로 발행됩니다.")
 
         # 태그는 발행 패널이 열린 뒤에만 입력칸이 생긴다.
-        warnings += self.set_tags(frame, tags or [])
+        for t in targets:
+            tag_warns = self.set_tags(t, tags or [])
+            if not tag_warns:
+                break
+        else:
+            warnings += tag_warns
 
-        confirm = self._first_visible(
-            frame,
-            ["button[class*='publish'] button", ".se-publish-panel button", "[class*='publishPanel'] button"],
-        )
-        try:
-            loc = frame.get_by_role("button", name="발행", exact=True)
-            if loc.count() >= 1:
-                # 마지막 '발행' 이 최종 버튼인 경우가 많다.
-                loc.last.click()
-            elif confirm:
-                confirm.click()
-            else:
-                warnings.append("최종 발행 버튼을 찾지 못했습니다.")
-                return False, "", warnings
-        except Exception as exc:
-            return False, "", warnings + [f"최종 발행 클릭 실패: {type(exc).__name__}"]
+        # 최종 발행 버튼: [data-testid=seOnePublishBtn], confirm_btn, 또는 패널 내 '발행'
+        clicked_final = False
+        for t in targets:
+            final_btn = self._first_visible(
+                t,
+                [
+                    "[data-testid='seOnePublishBtn']",
+                    "button[class*='confirm_btn']",
+                    "button[class*='confirmBtn']",
+                    ".se-publish-panel button[class*='confirm']",
+                    "[class*='publishPanel'] button[class*='confirm']",
+                ],
+            )
+            if final_btn:
+                try:
+                    final_btn.click()
+                    clicked_final = True
+                    break
+                except Exception:
+                    pass
+        if not clicked_final:
+            try:
+                for t in targets:
+                    loc = t.get_by_role("button", name="발행", exact=True)
+                    if loc.count() >= 2:
+                        loc.last.click()
+                        clicked_final = True
+                        break
+            except Exception as exc:
+                return False, "", warnings + [f"최종 발행 클릭 실패: {type(exc).__name__}"]
+        if not clicked_final:
+            warnings.append("최종 발행 버튼을 찾지 못했습니다.")
+            return False, "", warnings
 
         self._wait(self.cfg.get("publish_wait_ms", 2500))
         url = self.page.url
