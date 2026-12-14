@@ -610,36 +610,52 @@ class NaverWriter:
         except Exception:
             return False
 
-    def _caret_after_last_image(self, frame) -> bool:
-        """표·인용구·이미지 바깥의 가장 마지막 본문 문단으로 실제 마우스 클릭으로 커서를 옮긴다."""
+    def _escape_after_element(self, frame, el) -> bool:
+        """표/인용구 등 특정 요소(el) 바깥의 바로 다음 본문 줄로 커서를 확실히 옮긴다."""
         try:
             self.page.keyboard.press("Escape")
             sleep_ms(120)
-            # 1) 마지막 컴포넌트(표/인용구/이미지 포함) 바로 아래 빈 공간을 실제 마우스로 클릭
-            comps = frame.query_selector_all(".se-components-document > .se-component")
-            if comps:
-                last_comp = comps[-1]
-                cls = last_comp.get_attribute("class") or ""
-                if "se-text" in cls and not last_comp.evaluate("e => !!e.closest('.se-table, .se-quotation')"):
-                    ps = last_comp.query_selector_all(".se-text-paragraph")
-                    if ps:
-                        box = ps[-1].bounding_box()
-                        if box:
-                            self.page.mouse.click(box["x"] + 20, box["y"] + box["height"] / 2)
-                            sleep_ms(140)
-                            if not self._is_inside_table_or_quote(frame):
-                                return True
-                # 마지막 컴포넌트가 표/인용구/이미지 등인 경우 그 아래쪽 빈 영역 직접 클릭
-                box = last_comp.bounding_box()
+            # 1) el이 속한 최상위 컴포넌트의 바로 다음 형제(.se-text) 클릭
+            if el is not None:
+                nxt = el.evaluate_handle(
+                    "e => { const c = e.closest('.se-component') || e; return c.nextElementSibling; }"
+                ).as_element()
+                if nxt:
+                    nxt.scroll_into_view_if_needed()
+                    sleep_ms(100)
+                    box = nxt.bounding_box()
+                    if box and box["height"] > 0:
+                        self.page.mouse.click(box["x"] + 20, box["y"] + min(15, box["height"] / 2))
+                        sleep_ms(150)
+                        if not self._is_inside_table_or_quote(frame):
+                            return True
+                # 2) 다음 형제가 없으면 el 바로 아래 빈 공간 클릭
+                el.scroll_into_view_if_needed()
+                sleep_ms(100)
+                box = el.bounding_box()
                 if box:
-                    self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 32)
+                    self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 34)
                     sleep_ms(180)
                     if not self._is_inside_table_or_quote(frame):
                         return True
-            # 2) 최상위 본문 문단 중 마지막 것을 실제 Playwright 클릭
-            texts = frame.query_selector_all(".se-components-document > .se-component.se-text .se-text-paragraph")
+            return self._caret_after_last_image(frame)
+        except Exception:
+            return False
+
+    def _caret_after_last_image(self, frame) -> bool:
+        """표·인용구 바깥의 마지막 본문 문단으로 실제 마우스 클릭으로 커서를 옮긴다."""
+        try:
+            self.page.keyboard.press("Escape")
+            sleep_ms(120)
+            texts = [
+                el for el in frame.query_selector_all(".se-component.se-text .se-text-paragraph")
+                if el.evaluate("e => !e.closest('.se-table, .se-quotation')")
+            ]
             if texts:
-                box = texts[-1].bounding_box()
+                last_t = texts[-1]
+                last_t.scroll_into_view_if_needed()
+                sleep_ms(100)
+                box = last_t.bounding_box()
                 if box:
                     self.page.mouse.click(box["x"] + 20, box["y"] + box["height"] / 2)
                     sleep_ms(140)
@@ -694,7 +710,7 @@ class NaverWriter:
                         q_txt = (quotes_after[-1].inner_text() or "").strip()
                         if not q_txt:
                             warnings.append("인용구 내용이 비어 있을 수 있습니다.")
-                    if not self._caret_after_last_image(frame):
+                    if not self._escape_after_element(frame, quotes_after[-1] if quotes_after else None):
                         warnings.append("인용구에서 커서가 완전히 빠져나오지 않았을 수 있습니다.")
                     self.page.keyboard.press("Enter")
                 else:
@@ -791,9 +807,8 @@ class NaverWriter:
                                         self.page.keyboard.insert_text(str(val))
                                         sleep_ms(80)
                                 self._wait(200)
-                                self.page.keyboard.press("Escape")
-                                sleep_ms(150)
-                                self._caret_after_last_image(frame)
+                                if not self._escape_after_element(frame, last_tbl):
+                                    warnings.append("표에서 커서가 완전히 빠져나오지 않았을 수 있습니다.")
                                 self.page.keyboard.press("Enter")
                             except Exception as exc:
                                 warnings.append(f"표 셀 입력 중 오류: {exc}")
