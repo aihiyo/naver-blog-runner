@@ -165,8 +165,8 @@ def read_job(path: Path) -> dict:
     data.setdefault("category", "")
     data.setdefault("tags", [])
     data.setdefault("body", [])
-    if data["mode"] not in ("draft", "publish", "clear_drafts"):
-        raise ValueError(f'mode 는 "draft", "publish", "clear_drafts" 여야 합니다. (지금: {data["mode"]})')
+    if data["mode"] not in ("draft", "publish", "publish_current", "clear_drafts"):
+        raise ValueError(f'mode 는 "draft", "publish", "publish_current", "clear_drafts" 여야 합니다. (지금: {data["mode"]})')
     return data
 
 
@@ -1184,6 +1184,32 @@ def process_job(writer: NaverWriter, job: dict, path: Path) -> dict:
         return result
 
     page = writer.page
+    if mode == "publish_current":
+        target_page = None
+        for p in writer.context.pages if hasattr(writer, "context") else []:
+            if "postwrite" in (p.url or "") or "PostWriteForm" in (p.url or ""):
+                target_page = p
+                break
+        if target_page:
+            writer.page = target_page
+            page = target_page
+        frame = writer._editor_frame()
+        if not frame:
+            result["warnings"].append("열려 있는 글쓰기 에디터를 찾지 못했습니다.")
+            result["finishedAt"] = now_iso()
+            return result
+        tags = [str(t) for t in (job.get("tags") or [])]
+        ok, url, warns = writer.publish(frame, str(job.get("category") or ""), tags)
+        result["warnings"] += warns
+        result["url"] = url
+        if ok:
+            result["status"] = "published"
+            log(f"현재 화면 발행 완료: {url}")
+        else:
+            result["shot"] = screenshot(page, job_id, "publish-failed")
+        result["finishedAt"] = now_iso()
+        return result
+
     frame = writer.open_write_page(blog_id)
 
     if mode == "clear_drafts":
