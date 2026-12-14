@@ -611,29 +611,40 @@ class NaverWriter:
             return False
 
     def _caret_after_last_image(self, frame) -> bool:
-        """스크롤 점프 없이 표·인용구 바깥의 마지막 본문 문단으로 커서를 옮긴다."""
+        """표·인용구·이미지 바깥의 가장 마지막 본문 문단으로 실제 마우스 클릭으로 커서를 옮긴다."""
         try:
             self.page.keyboard.press("Escape")
-            sleep_ms(100)
-            texts = frame.query_selector_all(".se-components-document > .se-component.se-text .se-text-paragraph")
-            if not texts:
-                texts = [
-                    el for el in frame.query_selector_all(".se-component.se-text .se-text-paragraph")
-                    if el.evaluate("e => !e.closest('.se-table, .se-quotation')")
-                ]
-            if texts:
-                texts[-1].evaluate("e => { e.scrollIntoView({block: 'nearest'}); e.click(); }")
-                sleep_ms(120)
-                if not self._is_inside_table_or_quote(frame):
-                    return True
-            # 여전히 표·인용구 안이거나 바깥 문단이 없으면 마지막 컴포넌트 아래 클릭
+            sleep_ms(120)
+            # 1) 마지막 컴포넌트(표/인용구/이미지 포함) 바로 아래 빈 공간을 실제 마우스로 클릭
             comps = frame.query_selector_all(".se-components-document > .se-component")
             if comps:
-                box = comps[-1].bounding_box()
+                last_comp = comps[-1]
+                cls = last_comp.get_attribute("class") or ""
+                if "se-text" in cls and not last_comp.evaluate("e => !!e.closest('.se-table, .se-quotation')"):
+                    ps = last_comp.query_selector_all(".se-text-paragraph")
+                    if ps:
+                        box = ps[-1].bounding_box()
+                        if box:
+                            self.page.mouse.click(box["x"] + 20, box["y"] + box["height"] / 2)
+                            sleep_ms(140)
+                            if not self._is_inside_table_or_quote(frame):
+                                return True
+                # 마지막 컴포넌트가 표/인용구/이미지 등인 경우 그 아래쪽 빈 영역 직접 클릭
+                box = last_comp.bounding_box()
                 if box:
-                    self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 30)
-                    sleep_ms(150)
-                    return not self._is_inside_table_or_quote(frame)
+                    self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 32)
+                    sleep_ms(180)
+                    if not self._is_inside_table_or_quote(frame):
+                        return True
+            # 2) 최상위 본문 문단 중 마지막 것을 실제 Playwright 클릭
+            texts = frame.query_selector_all(".se-components-document > .se-component.se-text .se-text-paragraph")
+            if texts:
+                box = texts[-1].bounding_box()
+                if box:
+                    self.page.mouse.click(box["x"] + 20, box["y"] + box["height"] / 2)
+                    sleep_ms(140)
+                    if not self._is_inside_table_or_quote(frame):
+                        return True
         except Exception:
             return False
         return False
