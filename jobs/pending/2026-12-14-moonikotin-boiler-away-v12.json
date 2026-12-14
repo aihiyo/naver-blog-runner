@@ -1,5 +1,5 @@
 {
-  "id": "2026-12-14-moonikotin-boiler-away-v11",
+  "id": "2026-12-14-moonikotin-boiler-away-v12",
   "account": "moonikotin",
   "mode": "draft",
   "category": "",
@@ -49,11 +49,6 @@
           "가스 사용량",
           "42.8㎥",
           "38.1㎥ (-11%)"
-        ],
-        [
-          "귀가 시 온도",
-          "14.2도",
-          "18.8도"
         ],
         [
           "20도 도달 시간",

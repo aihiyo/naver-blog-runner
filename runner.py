@@ -604,7 +604,12 @@ class NaverWriter:
         try:
             self.page.keyboard.press("Escape")
             sleep_ms(100)
-            texts = frame.query_selector_all(".se-component.se-text .se-text-paragraph")
+            texts = frame.query_selector_all(".se-components-document > .se-component.se-text .se-text-paragraph")
+            if not texts:
+                texts = [
+                    el for el in frame.query_selector_all(".se-component.se-text .se-text-paragraph")
+                    if el.evaluate("e => !e.closest('.se-table, .se-quotation')")
+                ]
             if texts:
                 texts[-1].evaluate("e => { e.scrollIntoView({block: 'nearest'}); e.click(); }")
                 sleep_ms(100)
@@ -732,9 +737,9 @@ class NaverWriter:
                                         if c_idx >= len(row_cells):
                                             break
                                         row_cells[c_idx].click()
-                                        sleep_ms(120)
-                                        self._human_type(str(val))
-                                        sleep_ms(90)
+                                        sleep_ms(100)
+                                        self.page.keyboard.insert_text(str(val))
+                                        sleep_ms(80)
                                 self._wait(200)
                                 self.page.keyboard.press("Escape")
                                 sleep_ms(150)
