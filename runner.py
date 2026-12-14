@@ -165,8 +165,8 @@ def read_job(path: Path) -> dict:
     data.setdefault("category", "")
     data.setdefault("tags", [])
     data.setdefault("body", [])
-    if data["mode"] not in ("draft", "publish"):
-        raise ValueError(f'mode 는 "draft" 또는 "publish" 여야 합니다. (지금: {data["mode"]})')
+    if data["mode"] not in ("draft", "publish", "clear_drafts"):
+        raise ValueError(f'mode 는 "draft", "publish", "clear_drafts" 여야 합니다. (지금: {data["mode"]})')
     return data
 
 
@@ -832,6 +832,77 @@ class NaverWriter:
         self._wait(1200)
         return True, warnings
 
+    def clear_drafts(self, frame) -> tuple[int, list[str]]:
+        """임시저장 목록을 열어 저장된 임시글을 모두 삭제한다."""
+        warnings: list[str] = []
+        opened = self._press_button(
+            frame,
+            [
+                "button[class*='save_list']",
+                "button[class*='saveList']",
+                "button[class*='draft_list']",
+                "button[class*='draftList']",
+                ".btn_save_list",
+            ],
+            "임시저장 목록",
+        )
+        if not opened:
+            # 저장 버튼 바로 옆 숫자 버튼 시도
+            try:
+                btns = frame.query_selector_all("button[class*='save']")
+                for b in btns:
+                    txt = (b.inner_text() or "").strip()
+                    if txt.isdigit() and b.is_visible():
+                        b.click()
+                        self._wait(1000)
+                        opened = True
+                        break
+            except Exception:
+                pass
+        if not opened:
+            return 0, ["임시저장 목록 버튼을 찾지 못했습니다."]
+
+        deleted = 0
+        for _ in range(50):
+            self._wait(500)
+            del_btn = self._first_visible(
+                frame,
+                [
+                    "[class*='save_list'] button[class*='del']",
+                    "[class*='saveList'] button[class*='del']",
+                    "[class*='draft'] button[class*='del']",
+                    "[class*='layer'] button[class*='delete']",
+                    "button[aria-label*='삭제']",
+                ],
+            )
+            if not del_btn:
+                try:
+                    loc = frame.get_by_role("button", name="삭제")
+                    if loc.count() and loc.first.is_visible():
+                        del_btn = loc.first
+                except Exception:
+                    pass
+            if not del_btn:
+                break
+            try:
+                del_btn.click()
+                self._wait(500)
+                for cname in ("확인", "삭제", "예"):
+                    try:
+                        cbtn = frame.get_by_role("button", name=cname, exact=True)
+                        if cbtn.count() and cbtn.last.is_visible():
+                            cbtn.last.click()
+                            self._wait(500)
+                            break
+                    except Exception:
+                        continue
+                deleted += 1
+            except Exception as exc:
+                warnings.append(f"임시저장 삭제 중 오류: {type(exc).__name__}")
+                break
+        log(f"임시저장 {deleted}건 삭제 완료")
+        return deleted, warnings
+
     def publish(self, frame, category: str = "", tags: list[str] | None = None) -> tuple[bool, str, list[str]]:
         warnings: list[str] = []
         opened = self._press_button(
@@ -943,6 +1014,14 @@ def process_job(writer: NaverWriter, job: dict, path: Path) -> dict:
 
     page = writer.page
     frame = writer.open_write_page(blog_id)
+
+    if mode == "clear_drafts":
+        deleted, warns = writer.clear_drafts(frame)
+        result["warnings"] += warns
+        result["deletedDrafts"] = deleted
+        result["status"] = "cleared_drafts"
+        result["finishedAt"] = now_iso()
+        return result
 
     writer.type_title(frame, str(job["title"]))
     result["warnings"] += writer.write_blocks(frame, blocks)
