@@ -661,11 +661,30 @@ class NaverWriter:
                 sleep_ms(80)
                 self.page.keyboard.press("ArrowUp")
                 sleep_ms(80)
+                before_quotes = len(frame.query_selector_all(".se-quotation, .se-component.se-quotation"))
                 ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구", js_click=True)
                 if ok:
-                    self._human_type(block.get("text", ""))
+                    self._wait(300)
+                    quotes = frame.query_selector_all(".se-quotation, .se-component.se-quotation")
+                    if len(quotes) > before_quotes and not self._is_inside_table_or_quote(frame):
+                        q_cell = quotes[-1].query_selector(".se-quote, .se-text-paragraph")
+                        if q_cell:
+                            q_cell.click()
+                            sleep_ms(100)
+                    q_lines = str(block.get("text", "")).split("\n")
+                    for qi, ql in enumerate(q_lines):
+                        if ql:
+                            self.page.keyboard.insert_text(ql)
+                        if qi < len(q_lines) - 1:
+                            self.page.keyboard.press("Enter")
                     self._wait(250)
-                    self._caret_after_last_image(frame)
+                    quotes_after = frame.query_selector_all(".se-quotation, .se-component.se-quotation")
+                    if quotes_after:
+                        q_txt = (quotes_after[-1].inner_text() or "").strip()
+                        if not q_txt:
+                            warnings.append("인용구 내용이 비어 있을 수 있습니다.")
+                    if not self._caret_after_last_image(frame):
+                        warnings.append("인용구에서 커서가 완전히 빠져나오지 않았을 수 있습니다.")
                     self.page.keyboard.press("Enter")
                 else:
                     warnings.append("인용구 컴포넌트를 찾지 못해 굵은 문단으로 대체했습니다.")
@@ -675,7 +694,7 @@ class NaverWriter:
                     self.page.keyboard.press("Enter")
             elif t == "list":
                 for idx, item in enumerate(block.get("items", []), start=1):
-                    self.page.keyboard.type(f"{idx}) {item}", delay=self.typed)
+                    self.page.keyboard.insert_text(f"{idx}) {item}")
                     self.page.keyboard.press("Enter")
                 self.page.keyboard.press("Enter")
             elif t == "sticker":
