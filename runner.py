@@ -573,7 +573,7 @@ class NaverWriter:
         before = self._count_images(frame)
         try:
             with self.page.expect_file_chooser(timeout=8000) as fc_info:
-                if not self._press_button(frame, IMAGE_BUTTON_SELECTORS, "사진"):
+                if not self._press_button(frame, IMAGE_BUTTON_SELECTORS, "사진", js_click=True):
                     raise RuntimeError("사진 버튼을 찾지 못했습니다.")
             chooser = fc_info.value
             chooser.set_files(files)
@@ -600,14 +600,14 @@ class NaverWriter:
             return 0
 
     def _caret_after_last_image(self, frame) -> bool:
-        """미리 만들어 둔 마지막 일반 본문 문단으로 커서를 옮긴다."""
+        """스크롤 점프 없이 이미지 다음 문단으로 커서를 옮긴다."""
         try:
             self.page.keyboard.press("Escape")
-            sleep_ms(120)
+            sleep_ms(100)
             texts = frame.query_selector_all(".se-component.se-text .se-text-paragraph")
             if texts:
-                texts[-1].click()
-                sleep_ms(120)
+                texts[-1].evaluate("e => { e.scrollIntoView({block: 'nearest'}); e.click(); }")
+                sleep_ms(100)
                 return True
         except Exception:
             return False
