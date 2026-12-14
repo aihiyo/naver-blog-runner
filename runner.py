@@ -491,7 +491,7 @@ class NaverWriter:
         self._wait(self.gap)
 
     @staticmethod
-    def wrap_mobile_lines(text: str, max_chars: int = 16) -> list[str]:
+    def wrap_mobile_lines(text: str, max_chars: int = 24) -> list[str]:
         out: list[str] = []
         for raw in text.split("\n"):
             raw = raw.strip()
@@ -515,7 +515,7 @@ class NaverWriter:
         return out
 
     def type_lines(self, text: str) -> None:
-        lines = self.wrap_mobile_lines(text, max_chars=16)
+        lines = self.wrap_mobile_lines(text, max_chars=24)
         for i, line in enumerate(lines):
             if line:
                 self.page.keyboard.insert_text(line)
