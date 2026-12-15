@@ -236,27 +236,31 @@ class Browser:
             )
 
         self._pw = sync_playwright().start()
-        url = debug_url or self.cfg["chrome_debug_url"]
-        pdir = profile_dir or self.cfg["profile_dir"]
         try:
-            self.browser = self._pw.chromium.connect_over_cdp(url, timeout=15000)
-            self.context = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
-            log(f"크롬에 연결했습니다 (CDP {url})")
-        except Exception as exc:
-            log(f"CDP 연결 실패({type(exc).__name__}). 크롬을 직접 띄웁니다.", "WARN")
-            self.context = self._pw.chromium.launch_persistent_context(
-                user_data_dir=pdir,
-                channel="chrome",
-                headless=bool(self.cfg.get("headless_when_launching")),
-                args=["--start-maximized"],
-                viewport=None,
-            )
-            self.browser = None
-            self.owns_browser = True
-            log("새 크롬 창을 띄웠습니다. 이 창에서 네이버에 한 번 로그인해 두세요.")
+            url = debug_url or self.cfg["chrome_debug_url"]
+            pdir = profile_dir or self.cfg["profile_dir"]
+            try:
+                self.browser = self._pw.chromium.connect_over_cdp(url, timeout=15000)
+                self.context = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
+                log(f"크롬에 연결했습니다 (CDP {url})")
+            except Exception as exc:
+                log(f"CDP 연결 실패({type(exc).__name__}). 크롬을 직접 띄웁니다.", "WARN")
+                self.context = self._pw.chromium.launch_persistent_context(
+                    user_data_dir=pdir,
+                    channel="chrome",
+                    headless=bool(self.cfg.get("headless_when_launching")),
+                    args=["--start-maximized"],
+                    viewport=None,
+                )
+                self.browser = None
+                self.owns_browser = True
+                log("새 크롬 창을 띄웠습니다. 이 창에서 네이버에 한 번 로그인해 두세요.")
 
-        self.page = self._pick_page()
-        return self
+            self.page = self._pick_page()
+            return self
+        except Exception:
+            self.close()
+            raise
 
     def _pick_page(self):
         pages = [p for p in self.context.pages if not p.is_closed()]
@@ -1342,7 +1346,7 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "") -> int:
                 log("로그인 후 다시 실행하면 같은 작업을 이어서 처리합니다.", "WARN")
                 return 2
     finally:
-        if browser is not None and not cfg.get("keep_browser_open", True):
+        if browser is not None and (not browser.owns_browser or not cfg.get("keep_browser_open", True)):
             browser.close()
     return 0
 
