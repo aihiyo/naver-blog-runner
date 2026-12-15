@@ -1120,7 +1120,8 @@ class NaverWriter:
     def _pick_table_grid_size(self, frame, want_rows: int, want_cols: int) -> bool:
         """표 버튼이 크기 선택 그리드를 열었을 때, 원하는 행×열 칸을 고른다.
 
-        그리드 옆에 뜨는 '5 x 3' 같은 크기 표시를 읽어 원하는 크기일 때만 클릭한다. (잘못된 크기 표를 넣지 않기 위해)
+        그리드 옆에 '5 x 3' 같은 크기 표시가 보이면 그 값을 읽어 원하는 크기일 때만 클릭하고,
+        표시를 읽을 수 없으면 계산한 칸 위치(행 want_rows, 열 want_cols)를 클릭한다.
         """
         if want_rows < 1 or want_cols < 1:
             return False
