@@ -2,7 +2,12 @@
   "chrome_debug_url": "http://127.0.0.1:9222",
   "account_ports": {
     "moonikotin": 9222,
-    "pksrh": 9223
+    "pksrh": 9223,
+    "gkwlgh20": 9224
+  },
+  "account_profiles": {
+    "moonikotin": "%LOCALAPPDATA%\\NaverBlogRunner\\chrome-profile",
+    "gkwlgh20": "%LOCALAPPDATA%\\NaverBlogRunner\\chrome-profile-gkwlgh20"
   },
   "default_blog_id": "moonikotin",
   "typing_delay_ms": 22,

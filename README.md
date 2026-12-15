@@ -51,6 +51,29 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 
 `--check`에서 `✅ 크롬 연결과 네이버 로그인이 정상입니다`가 나오면 준비 끝입니다.
 
+### ④ 계정 2개를 동시에 돌리기 (moonikotin + gkwlgh20)
+
+러너를 계정별로 두 개 켜둘 수 있습니다. 창도 터미널도 따로 열립니다.
+
+| 파일 | 하는 일 | 크롬 |
+| --- | --- | --- |
+| `start_chrome_moonikotin.bat` | `moonikotin`용 크롬 (포트 **9222**) | `%LOCALAPPDATA%\NaverBlogRunner\chrome-profile` (기존 로그인 세션 그대로) |
+| `start_chrome_gkwlgh20.bat` | `gkwlgh20`용 크롬 (포트 **9224**) | `%LOCALAPPDATA%\NaverBlogRunner\chrome-profile-gkwlgh20` (새 프로필) |
+| `run_moonikotin.bat` | `python runner.py --watch --account moonikotin` | 9222 |
+| `run_gkwlgh20.bat` | `python runner.py --watch --account gkwlgh20` | 9224 |
+
+**처음 한 번만**: `start_chrome_gkwlgh20.bat`을 더블릴릭해서 열린 크롬 창에서 **`gkwlgh20` 네이버 계정으로 로그인**해 두세요. 새 프로필이라 세션이 비어 있습니다(그 뒤로는 유지).
+
+**평소 순서**: ① `start_chrome_moonikotin.bat` → ② `start_chrome_gkwlgh20.bat` → ③ `run_moonikotin.bat` → ④ `run_gkwlgh20.bat`. 크롬 창 두 개는 닫지 마세요.
+
+`--account`를 주면 그 계정 작업만 골라서 처리하고 다른 계정 작업 파일은 읽지도 옮기지도 않습니다.
+- 크롬은 `config.json`의 `account_ports[계정]` 포트로 붙습니다 (`moonikotin` 9222 · `pksrh` 9223 · `gkwlgh20` 9224, 없으면 `chrome_debug_url`).
+- 크롬을 직접 띄워야 할 때는 `account_profiles[계정]` 프로필을 씁니다.
+- 두 러너가 동시에 돌아도 git `pull`·`add`·`commit`·`push`가 겹치지 않도록 `.runner_git.lock` 파일 잠금으로 줄을 세웁니다(5분 넘은 잠금 파일은 자동 회수).
+- 로그는 `logs/runner.log` 하나에 쓰지만 줄 앞에 `[moonikotin]` / `[gkwlgh20]`이 붙습니다.
+
+> 기존 `run.bat`은 계정 구분 없이 `jobs/pending/` 전체를 처리합니다. 계정 2개를 같이 돌릴 때는 `run.bat` 대신 위 `run_*.bat` 두 개를 쓰세요.
+
 ---
 
 ## 작업 JSON
@@ -110,7 +133,8 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 | 증상 | 해결 |
 | --- | --- |
 | `playwright 가 설치되어 있지 않습니다` | `python -m pip install -r requirements.txt` |
-| CDP 연결 실패 후 새 창이 뜸 | `start_chrome.bat`으로 켠 크롬이 떠 있는지 확인. 9222 포트를 다른 프로그램이 쓰면 `config.json`의 `chrome_debug_url`을 `http://127.0.0.1:9223` 등으로 바꾸고 bat 파일의 포트도 같이 바꿉니다. |
+| CDP 연결 실패 후 새 창이 뜰 | `start_chrome.bat`(또는 `start_chrome_<계정>.bat`)으로 켠 크롬이 떠 있는지 확인. 9222 포트를 다른 프로그램이 쓰면 `config.json`의 `chrome_debug_url`을 `http://127.0.0.1:9223` 등으로 바꾸고 bat 파일의 포트도 같이 바꿉니다. |
+| `git lock 대기 시간 초과` 경고 | 다른 러너가 git 작업 중이었습니다. 잠금 없이 한 번 진행될 뿐 다음 주기에 정상화됩니다. 로그만 확인하세요. |
 | `login_required` | 열린 크롬 창에서 네이버 로그인 후 다시 실행. (로그인만 하면 같은 작업을 이어서 처리합니다) |
 | 발행 버튼을 찾지 못함 | 네이버가 에디터를 개편했을 수 있습니다. `jobs/results/`의 png를 보고 알려주면 선택자를 고쳐 드립니다. |
 | 이미지가 안 들어감 | 사진 버튼 이름이 바뀌었을 수 있습니다. 같은 방식으로 png 확인. |
@@ -120,7 +144,7 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 `--no-git`으로 git 없이 폴더만으로 시험할 수 있습니다.
 `--only 2026-12-13-moonikotin-boiler-away-mode` 처럼 한 건만 골라 돌릴 수도 있습니다.
 
-브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(13항목).
+브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(40항목).
 
 ---
 

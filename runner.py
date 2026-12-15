@@ -16,6 +16,16 @@
     python runner.py --list          # 대기 작업 목록만 출력
     python runner.py --once --no-git # git 없이 로컬 폴더만으로 시험
 
+계정별 동시 실행 (러너 2개를 같이 켜둘 때)
+    python runner.py --watch --account moonikotin   # moonikotin 작업만 (기본 9222 크롬)
+    python runner.py --watch --account gkwlgh20     # gkwlgh20 작업만 (9224 크롬)
+
+    --account 를 주면 jobs/pending/ 에서 그 계정 작업만 골라 처리하고,
+    다른 계정 작업 파일은 읽지도 옮기지도 않습니다. 크롬은 config.json 의
+    account_ports[계정] 포트로 붙고(없으면 chrome_debug_url), 크롬을 직접 띄워야
+    할 때는 account_profiles[계정] 프로필을 씁니다. 두 러너가 같은 저장소에서
+    git 을 동시에 만지지 않도록 .runner_git.lock 파일 잠금으로 직렬화합니다.
+
 주의
     기본값은 임시저장입니다. 작업 JSON 에 "mode": "publish" 라고 적어야 실제 발행됩니다.
 """
@@ -23,6 +33,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import random
@@ -43,6 +54,13 @@ RESULTS = JOBS / "results"
 ASSETS = JOBS / "assets"
 LOGS = ROOT / "logs"
 
+# 러너를 계정별로 2개 이상 동시에 켜도 git 작업이 겹치지 않게 하는 파일 잠금
+GIT_LOCK = ROOT / ".runner_git.lock"
+GIT_LOCK_STALE_SECONDS = 300   # 이보다 오래된 잠금 파일은 죽은 프로세스가 남긴 것으로 보고 회수
+GIT_LOCK_WAIT_SECONDS = 150    # 잠금을 기다리는 최대 시간 (넘으면 경고 후 그냥 진행)
+
+LOG_TAG = ""                   # --account 로 실행하면 로그 줄 앞에 계정 이름을 붙인다
+
 DEFAULT_CONFIG = {
     "chrome_debug_url": "http://127.0.0.1:9222",
     "profile_dir": "",              # 크롬을 직접 띄울 때만 사용 (비워두면 자동)
@@ -61,7 +79,8 @@ DEFAULT_CONFIG = {
 # ---------------------------------------------------------------- 로그 / 유틸
 
 def log(msg: str, level: str = "INFO") -> None:
-    line = f"[{datetime.now().strftime('%H:%M:%S')}] {level:<7} {msg}"
+    tag = f"[{LOG_TAG}] " if LOG_TAG else ""
+    line = f"[{datetime.now().strftime('%H:%M:%S')}] {level:<7} {tag}{msg}"
     print(line, flush=True)
     try:
         LOGS.mkdir(parents=True, exist_ok=True)
@@ -110,7 +129,74 @@ def run_git(args: list[str], timeout: int = 120) -> tuple[int, str]:
         return 124, "git 명령이 시간 초과됐습니다."
 
 
+@contextlib.contextmanager
+def git_lock(wait_s: float = GIT_LOCK_WAIT_SECONDS, stale_s: float = GIT_LOCK_STALE_SECONDS):
+    """여러 러너가 같은 저장소에서 git 을 동시에 만지지 않도록 파일 잠금을 건다.
+
+    .runner_git.lock 파일을 O_CREAT|O_EXCL 로 원자적으로 만든다(Windows 에서도 동작).
+    이미 있으면 상대 러너가 git 작업 중이라는 뜻이라 잠깐 기다렸다 다시 시도하고,
+    너무 오래된(stale_s, 기본 5분) 잠금 파일은 죽은 프로세스가 남긴 것으로 보고 회수한다.
+    wait_s 안에 잠금을 못 잡으면 경고만 남기고 잠금 없이 진행한다(영원히 멈추지 않게).
+    """
+    acquired = False
+    started = time.time()
+    while True:
+        try:
+            fd = os.open(str(GIT_LOCK), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - GIT_LOCK.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > stale_s:
+                log(f"오래된 git lock 회수 ({int(age)}초 경과): {GIT_LOCK.name}", "WARN")
+                try:
+                    GIT_LOCK.unlink()
+                except OSError:
+                    pass
+                continue
+            if time.time() - started > wait_s:
+                log("git lock 대기 시간 초과 — 다른 러너와 겹칠 수 있지만 진행합니다.", "WARN")
+                break
+            time.sleep(random.uniform(0.4, 1.5))
+            continue
+        except OSError as exc:
+            log(f"git lock 을 만들지 못했습니다({exc}). 잠금 없이 진행합니다.", "WARN")
+            break
+        try:
+            os.write(fd, f"{os.getpid()} {now_iso()}\n".encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        acquired = True
+        break
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                GIT_LOCK.unlink()
+            except OSError:
+                pass
+
+
 def git_pull() -> None:
+    """다른 러너와 겹치지 않게 잠금을 잡고 pull 한다."""
+    with git_lock():
+        _git_pull()
+
+
+def git_commit_push(message: str) -> None:
+    """결과 파일을 커밋·푸시한다. 러너 2개가 동시에 돌아도 index.lock 이 겹치지 않게 잠금을 쓴다."""
+    with git_lock():
+        _git_commit_push(message)
+
+
+def _git_pull() -> None:
     run_git(["rebase", "--abort"])
     run_git(["merge", "--abort"])
     code, text = run_git(["pull", "--rebase", "--autostash"])
@@ -129,7 +215,7 @@ def git_pull() -> None:
     log("원격 복구 실패 — 로컬 작업으로 진행합니다.", "WARN")
 
 
-def git_commit_push(message: str) -> None:
+def _git_commit_push(message: str) -> None:
     run_git(["add", "-A"])
     code, text = run_git(["commit", "-m", message])
     if code != 0 and "nothing to commit" not in text:
@@ -153,6 +239,59 @@ def load_jobs() -> list[Path]:
         return []
     jobs = sorted(p for p in PENDING.glob("*.json") if p.is_file())
     return jobs
+
+
+def job_account(job: dict) -> str:
+    """작업이 어느 계정(블로그 아이디) 일인지. account 우선, 없으면 blog_id."""
+    return str(job.get("account") or job.get("blog_id") or "").strip()
+
+
+def filter_jobs_by_account(jobs: list[Path], account: str) -> list[Path]:
+    """--account 가 지정되면 그 계정 작업만 남긴다. 다른 계정 작업 파일은 건드리지 않는다."""
+    account = (account or "").strip()
+    if not account:
+        return list(jobs)
+    picked: list[Path] = []
+    for path in jobs:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            if job_account(data) == account:
+                picked.append(path)
+            continue
+        # 읽을 수 없는 파일은 이름에 계정이 들어 있을 때만 내가 가져간다.
+        if account in path.name:
+            picked.append(path)
+    return picked
+
+
+def account_debug_url(account: str, cfg: dict) -> str:
+    """계정별 크롬 CDP 주소. account_ports 에 있으면 그 포트, 없으면 chrome_debug_url."""
+    ports = cfg.get("account_ports") or {}
+    account = (account or "").strip()
+    if account:
+        try:
+            port = int(ports.get(account) or 0)
+        except (TypeError, ValueError):
+            port = 0
+        if port > 0:
+            return f"http://127.0.0.1:{port}"
+    return str(cfg.get("chrome_debug_url") or DEFAULT_CONFIG["chrome_debug_url"])
+
+
+def account_profile_dir(account: str, cfg: dict) -> str:
+    """계정별 크롬 프로필. 지정이 없으면 기본 profile_dir 을 쓴다."""
+    profiles = cfg.get("account_profiles") or {}
+    raw = str(profiles.get((account or "").strip()) or "").strip()
+    if not raw:
+        return str(cfg.get("profile_dir") or "")
+    expanded = os.path.expandvars(os.path.expanduser(raw))
+    # %LOCALAPPDATA% 같은 환경변수가 풀리지 않은 채 남으면 기본 프로필로 되돌린다.
+    if "%" in expanded:
+        return str(cfg.get("profile_dir") or "")
+    return expanded
 
 
 def read_job(path: Path) -> dict:
@@ -1275,21 +1414,44 @@ def write_result(result: dict) -> Path:
     return out
 
 
-def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "") -> int:
-    jobs = load_jobs()
+def close_browsers(browsers: dict, cfg: dict) -> None:
+    """이번 실행에서 연 크롬들을 정리한다. CDP 로 붙은 남의 크롬 창은 닫지 않는다."""
+    for browser in list(browsers.values()):
+        try:
+            if not browser.owns_browser or not cfg.get("keep_browser_open", True):
+                browser.close()
+        except Exception:
+            pass
+
+
+def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "", account: str = "") -> int:
+    account = (account or "").strip()
+    jobs = filter_jobs_by_account(load_jobs(), account)
     if only:
         jobs = [p for p in jobs if p.stem == only or p.name == only]
     if not jobs:
-        log("대기 중인 작업이 없습니다. (jobs/pending/ 이 비어 있음)")
+        if account:
+            log(f"대기 중인 작업이 없습니다. (계정 {account} 작업 없음)")
+        else:
+            log("대기 중인 작업이 없습니다. (jobs/pending/ 이 비어 있음)")
         return 0
 
-    log(f"대기 작업 {len(jobs)}건")
-    browser = None
-    try:
-        if not dry_run:
-            browser = Browser(cfg).open()
-            writer = NaverWriter(browser.page, cfg)
+    log(f"대기 작업 {len(jobs)}건" + (f" (계정 {account} 전용)" if account else ""))
+    browsers: dict[str, Browser] = {}
+    writers: dict[str, NaverWriter] = {}
 
+    def open_writer(job: dict) -> tuple[Browser, NaverWriter]:
+        """작업 계정에 맞는 크롬(포트)에 붙는다. 같은 주소면 이미 열어 둔 것을 다시 쓴다."""
+        who = job_account(job)
+        url = account_debug_url(who, cfg)
+        if url not in browsers:
+            browsers[url] = Browser(cfg).open(
+                debug_url=url, profile_dir=account_profile_dir(who, cfg)
+            )
+            writers[url] = NaverWriter(browsers[url].page, cfg)
+        return browsers[url], writers[url]
+
+    try:
         for p in jobs:
             try:
                 job = read_job(p)
@@ -1300,6 +1462,13 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "") -> int:
             if dry_run:
                 print(json.dumps(job, ensure_ascii=False, indent=2)[:1200])
                 continue
+
+            if account and job_account(job) != account:
+                # --account로 걸러졌어야 하는데 여기까지 왔다면 건드리지 않는다.
+                log(f"다른 계정 작업이라 건너뜁니다: {p.name} ({job_account(job)})", "WARN")
+                continue
+
+            browser, writer = open_writer(job)
 
             try:
                 result = process_job(writer, job, p)
@@ -1346,18 +1515,22 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "") -> int:
                 log("로그인 후 다시 실행하면 같은 작업을 이어서 처리합니다.", "WARN")
                 return 2
     finally:
-        if browser is not None and (not browser.owns_browser or not cfg.get("keep_browser_open", True)):
-            browser.close()
+        close_browsers(browsers, cfg)
     return 0
 
 
 def check(cfg: dict, blog_id: str) -> int:
-    browser = Browser(cfg).open()
+    url = account_debug_url(blog_id, cfg)
+    profile = account_profile_dir(blog_id, cfg)
+    log(f"연결 확인: 계정 '{blog_id or '기본'}' → CDP {url}")
+    browser = Browser(cfg).open(debug_url=url, profile_dir=profile)
     writer = NaverWriter(browser.page, cfg)
     try:
         frame = writer.open_write_page(blog_id)
         print("")
         print("✅ 크롬 연결과 네이버 로그인이 정상입니다.")
+        print(f"   - 계정: {blog_id}")
+        print(f"   - CDP: {url}")
         print(f"   - 현재 페이지: {browser.page.url}")
         print(f"   - 에디터 프레임: {'찾음' if frame else '없음'}")
         print(f"   - 제목칸: {'찾음' if writer._first_visible(frame, TITLE_SELECTORS) else '없음'}")
@@ -1385,13 +1558,20 @@ def main() -> int:
     parser.add_argument("--no-git", action="store_true", help="git pull/push 를 하지 않음")
     parser.add_argument("--only", default="", help="특정 작업 파일만 처리 (확장자 제외 id)")
     parser.add_argument("--blog", default="", help="--check 에서 사용할 블로그 아이디")
+    parser.add_argument("--account", default="", help="이 계정(moonikotin, gkwlgh20 …) 작업만 처리")
     args = parser.parse_args()
+
+    global LOG_TAG
+    LOG_TAG = args.account.strip()
 
     cfg = load_config()
     use_git = bool(cfg.get("git_enabled", True)) and not args.no_git
 
+    if LOG_TAG:
+        log(f"계정 전용 실행: {LOG_TAG} (CDP {account_debug_url(LOG_TAG, cfg)})")
+
     if args.list:
-        jobs = load_jobs()
+        jobs = filter_jobs_by_account(load_jobs(), args.account)
         if not jobs:
             print("대기 작업 없음")
         for p in jobs:
@@ -1403,18 +1583,22 @@ def main() -> int:
         return 0
 
     if args.check:
-        return check(cfg, args.blog or cfg["default_blog_id"])
+        return check(cfg, args.account or args.blog or cfg["default_blog_id"])
 
     if args.dry_run:
-        return run_once(cfg, dry_run=True, use_git=False, only=args.only)
+        return run_once(cfg, dry_run=True, use_git=False, only=args.only, account=args.account)
 
     if use_git:
         git_pull()
 
     if not args.watch:
-        return run_once(cfg, dry_run=False, use_git=use_git, only=args.only)
+        return run_once(cfg, dry_run=False, use_git=use_git, only=args.only, account=args.account)
 
-    log(f"감시 모드 시작 (주기 {cfg.get('poll_seconds', 60)}초). Ctrl+C 로 종료.")
+    log(
+        f"감시 모드 시작 (주기 {cfg.get('poll_seconds', 60)}초"
+        + (f", 계정 {LOG_TAG} 작업만" if LOG_TAG else "")
+        + "). Ctrl+C 로 종료."
+    )
     self_path = Path(__file__).resolve()
     self_mtime = self_path.stat().st_mtime
     while True:
@@ -1424,7 +1608,7 @@ def main() -> int:
                 if self_path.stat().st_mtime != self_mtime:
                     log("runner.py 가 업데이트되어 자동 재시작합니다.")
                     return 42
-            code = run_once(cfg, dry_run=False, use_git=use_git, only=args.only)
+            code = run_once(cfg, dry_run=False, use_git=use_git, only=args.only, account=args.account)
             if code == 2:
                 log("로그인이 필요해 감시를 멈춥니다. 로그인 후 다시 실행해 주세요.", "ERROR")
                 return 2

@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 
+# 러너 2개 동시 실행용 git 잠금 파일 (프로그램이 직접 만듭니다)
+.runner_git.lock
+
 # 크롬 프로필(로그인 세션)은 절대 저장소에 넣지 않습니다
 chrome-profile/
 *.local.json
