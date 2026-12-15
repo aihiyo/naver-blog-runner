@@ -59,12 +59,31 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 | --- | --- | --- |
 | `start_chrome_moonikotin.bat` | `moonikotin`용 크롬 (포트 **9222**) | `%LOCALAPPDATA%\NaverBlogRunner\chrome-profile` (기존 로그인 세션 그대로) |
 | `start_chrome_gkwlgh20.bat` | `gkwlgh20`용 크롬 (포트 **9224**) | `%LOCALAPPDATA%\NaverBlogRunner\chrome-profile-gkwlgh20` (새 프로필) |
+| `start_all.bat` | 위 4개를 한 번에 (크롬 2 + 러너 2를 최소화 실행) | 9222 · 9224 |
 | `run_moonikotin.bat` | `python runner.py --watch --account moonikotin` | 9222 |
 | `run_gkwlgh20.bat` | `python runner.py --watch --account gkwlgh20` | 9224 |
 
 **처음 한 번만**: `start_chrome_gkwlgh20.bat`을 더블릴릭해서 열린 크롬 창에서 **`gkwlgh20` 네이버 계정으로 로그인**해 두세요. 새 프로필이라 세션이 비어 있습니다(그 뒤로는 유지).
 
 **평소 순서**: ① `start_chrome_moonikotin.bat` → ② `start_chrome_gkwlgh20.bat` → ③ `run_moonikotin.bat` → ④ `run_gkwlgh20.bat`. 크롬 창 두 개는 닫지 마세요.
+→ 이 4단계는 `start_all.bat` 하나로 줄였습니다. 아래 ⑤를 보세요.
+
+### ⑤ 한 번에 켜기 — `start_all.bat` (권장)
+
+평소에는 **`start_all.bat` 하나만 더블클릭**하면 끝입니다. 이 파일이 순서대로:
+
+1. `start_chrome_moonikotin.bat` → `moonikotin` 크롬(포트 9222)
+2. `start_chrome_gkwlgh20.bat` → `gkwlgh20` 크롬(포트 9224)
+3. 크롬 디버깅 포트가 열릴 때까지 6초 대기
+4. `start /min "NaverBlogRunner - moonikotin" cmd /c run_moonikotin.bat` → **최소화된 채** 백그라운드 실행
+5. `start /min "NaverBlogRunner - gkwlgh20" cmd /c run_gkwlgh20.bat` → 마찬가지
+
+- 검은 DOS 창 2개는 화면에 뜨지 않고 **작업표시줄에 최소화된 채** 남습니다. **닫지 마세요** — 닫으면 그 계정 대기열 처리가 멈춥니다.
+- 크롬 창 2개도 닫지 마세요. 로그인 세션이 유지되어야 러너가 붙습니다.
+- 러너 창을 다시 화면에 올리고 싶으면 작업표시줄의 `NaverBlogRunner - moonikotin` / `NaverBlogRunner - gkwlgh20`을 클릭하면 됩니다.
+- 러너 창 없이 상태를 보려면 폰의 **피클 앱 → 📌 피클 컨트롤 보드 → 📝 블로그 발행 탭**에서 계정별 대기/초안/실패/완료와 원고 미리보기를 보세요.
+- 재부팅 뒤에도 `start_all.bat` 한 번만 더블클릭하면 4개가 모두 다시 뜹니다. (PC 시작 시 자동 실행을 원하면 `start_all.bat` 바로가기를 `shell:startup` 폴더에 넣어두면 됩니다)
+- `start_all.bat`은 **순수 ASCII + CRLF**로 저장되어 있습니다. 메모장으로 열어 고칠 때는 인코딩을 ANSI/ASCII로, 줄바꿈을 그대로 두세요.
 
 `--account`를 주면 그 계정 작업만 골라서 처리하고 다른 계정 작업 파일은 읽지도 옮기지도 않습니다.
 - 크롬은 `config.json`의 `account_ports[계정]` 포트로 붙습니다 (`moonikotin` 9222 · `pksrh` 9223 · `gkwlgh20` 9224, 없으면 `chrome_debug_url`).
