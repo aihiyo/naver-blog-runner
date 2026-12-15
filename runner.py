@@ -480,8 +480,109 @@ STICKER_ITEM_SELECTORS = [
     "[class*='sticker'] li img",
 ]
 
+# 표·인용구 컴포넌트는 항상 '.se-component' 기준 하나로만 센다.
+# (.se-table-content 같은 내부 요소까지 같이 세면 표 1개가 2개로 잡힌다)
+TABLE_SELECTOR = ".se-component.se-table"
+TABLE_FALLBACK_SELECTOR = ".se-table"
+QUOTE_SELECTOR = ".se-component.se-quotation"
+QUOTE_FALLBACK_SELECTOR = ".se-quotation"
+TEXT_SELECTOR = ".se-component.se-text"
+
+# 네이버 스마트에디터 ONE 이 기본으로 넣는 표 크기
+DEFAULT_TABLE_ROWS = 3
+DEFAULT_TABLE_COLS = 3
+
+# 현재 커서(선택 영역)가 어디에 있는지 읽는다.
+# anchorNode 가 없거나(포커스 없음) 본문 문단(.se-component.se-text) 밖이면 inText=False.
+CARET_JS = """() => {
+    const out = { ok: false, inText: false, inTable: false, inQuote: false, tag: '', text: '' };
+    const sel = window.getSelection();
+    if (!sel || !sel.anchorNode) return out;
+    let node = sel.anchorNode;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (!node || !node.closest) return out;
+    out.ok = true;
+    out.tag = node.tagName || '';
+    out.text = (node.textContent || '').trim().slice(0, 30);
+    out.inTable = !!node.closest('.se-table');
+    out.inQuote = !!node.closest('.se-quotation');
+    out.inText = !!node.closest('.se-component.se-text');
+    return out;
+}"""
+
+# 탈출 성공 판정: 선택 영역이 실제로 있고, 표/인용구 밖 본문 문단 안이며,
+# (인자가 있으면) 그 컴포넌트보다 문서 뒤쪽일 때만 true.
+CARET_FREE_AFTER_JS = """(root) => {
+    const sel = window.getSelection();
+    if (!sel || !sel.anchorNode) return false;
+    let node = sel.anchorNode;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (!node || !node.closest) return false;
+    if (node.closest('.se-table, .se-quotation')) return false;
+    const comp = node.closest('.se-component.se-text');
+    if (!comp) return false;
+    if (!root) return true;
+    const base = root.closest ? (root.closest('.se-component') || root) : root;
+    if (!base || base === comp) return false;
+    return !!(base.compareDocumentPosition(comp) & 4);  // 4 = DOCUMENT_POSITION_FOLLOWING
+}"""
+
+# 클릭한 요소 안으로 커서가 실제로 들어갔는지
+CARET_IN_JS = """(c) => {
+    const sel = window.getSelection();
+    if (!sel || !sel.anchorNode) return false;
+    let node = sel.anchorNode;
+    if (node.nodeType === 3) node = node.parentElement;
+    return !!(node && c.contains && c.contains(node));
+}"""
+
+# 커서가 들어 있는 표/인용구 컴포넌트를 돌려준다 (없으면 null)
+CARET_COMPONENT_JS = """() => {
+    const sel = window.getSelection();
+    if (!sel || !sel.anchorNode) return null;
+    let node = sel.anchorNode;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (!node || !node.closest) return null;
+    return node.closest('.se-component.se-table, .se-component.se-quotation');
+}"""
+
+# c 가 b(컴포넌트)보다 문서 뒤쪽인지
+AFTER_JS = """(c, b) => {
+    const base = b && b.closest ? (b.closest('.se-component') || b) : b;
+    return !!(base && base !== c && (base.compareDocumentPosition(c) & 4));
+}"""
+
+
+def table_geometry(rows: list[list[str]]) -> tuple[int, int]:
+    """표 블록의 (행 수, 열 수). 열은 가장 긴 행을 기준으로 센다."""
+    n_rows = len(rows or [])
+    n_cols = max((len(r or []) for r in (rows or [])), default=0)
+    return n_rows, n_cols
+
+
+def table_row_shortfall(rows: list[list[str]], current_rows: int) -> int:
+    """지금 표에 있는 행 수로 부족한 행이 몇 개인지."""
+    need = table_geometry(rows)[0] - max(0, int(current_rows))
+    return need if need > 0 else 0
+
+
+def table_extra_columns(rows: list[list[str]], n_cols: int) -> int:
+    """표 열 수를 넘는 칸(값)이 모두 몇 개인지."""
+    total = 0
+    for r in rows or []:
+        extra = len(r or []) - max(0, int(n_cols))
+        if extra > 0:
+            total += extra
+    return total
+
 
 class LoginRequired(RuntimeError):
+    pass
+
+
+class ComponentEscapeError(RuntimeError):
+    """표·인용구에서 커서를 빼내지 못했을 때. 본문이 칸 안으로 들어가는 것을 막으려고 저장을 중단한다."""
+
     pass
 
 
@@ -742,71 +843,583 @@ class NaverWriter:
         except Exception:
             return 0
 
-    def _is_inside_table_or_quote(self, frame) -> bool:
+    def _caret_info(self, frame) -> dict:
+        """현재 커서가 어디에 있는지. anchorNode 가 없으면 ok=False (포커스 없음)."""
+        blank = {"ok": False, "inText": False, "inTable": False, "inQuote": False, "tag": "", "text": ""}
         try:
-            return bool(frame.evaluate("""() => {
-                const sel = window.getSelection();
-                let node = sel && sel.anchorNode ? sel.anchorNode : document.activeElement;
-                if (node && node.nodeType === 3) node = node.parentElement;
-                return !!(node && node.closest && node.closest('.se-table, .se-quotation'));
-            }"""))
+            info = frame.evaluate(CARET_JS) or {}
+        except Exception:
+            return dict(blank)
+        if not isinstance(info, dict):
+            return dict(blank)
+        out = dict(blank)
+        for k in blank:
+            out[k] = info.get(k, blank[k])
+        return out
+
+    def _caret_free(self, frame) -> bool:
+        """커서가 표·인용구 바깥의 실제 본문 문단(.se-component.se-text) 안에 있을 때만 True.
+
+        예전에는 anchorNode 가 null 이면 '표 밖'으로 오판해서 본문이 표 칸으로 들어갔다.
+        이제는 선택 영역이 없으면 무조건 False 다.
+        """
+        info = self._caret_info(frame)
+        return bool(info["ok"] and info["inText"] and not info["inTable"] and not info["inQuote"])
+
+    def _caret_free_after(self, frame, el) -> bool:
+        """커서가 el(표/인용구)보다 문서 뒤쪽 본문 문단에 있을 때만 True."""
+        if el is None:
+            return self._caret_free(frame)
+        try:
+            return bool(el.evaluate(CARET_FREE_AFTER_JS))
         except Exception:
             return False
+
+    def _caret_in(self, el) -> bool:
+        """클릭한 요소 안에 커서가 들어갔는지."""
+        try:
+            return bool(el.evaluate(CARET_IN_JS))
+        except Exception:
+            return False
+
+    def _click_into(self, el) -> bool:
+        """요소 안으로 커서가 실제로 들어갈 때까지 클릭 방법을 바꿔 시도한다."""
+        for kind in ("element", "box", "paragraph"):
+            try:
+                if kind == "element":
+                    el.click(timeout=3000)
+                elif kind == "box":
+                    el.scroll_into_view_if_needed(timeout=2000)
+                    sleep_ms(80)
+                    box = el.bounding_box()
+                    if not box:
+                        continue
+                    self.page.mouse.click(
+                        box["x"] + min(16, max(4, box["width"] / 2)),
+                        box["y"] + min(14, max(4, box["height"] / 2)),
+                    )
+                else:
+                    para = el.query_selector(".se-text-paragraph") or el
+                    para.click(timeout=3000)
+            except Exception:
+                continue
+            sleep_ms(140)
+            if self._caret_in(el):
+                return True
+        return False
+
+    def _click_text_component(self, comp) -> bool:
+        """본문 문단 컴포넌트(.se-component.se-text) 안으로 커서를 넣는다."""
+        if comp is None:
+            return False
+        para = None
+        try:
+            para = comp.query_selector(".se-text-paragraph") or comp
+        except Exception:
+            para = comp
+        if self._click_into(para) or self._click_into(comp):
+            return self._caret_in(comp)
+        return False
+
+    def _text_component_after(self, frame, el):
+        """el 보다 문서 뒤쪽에 있는 첫 본문 문단 컴포넌트. (el=None 이면 마지막 문단)"""
+        try:
+            comps = frame.query_selector_all(TEXT_SELECTOR)
+        except Exception:
+            comps = []
+        if not comps:
+            return None
+        if el is None:
+            return comps[-1]
+        for comp in comps:
+            try:
+                if comp.evaluate(AFTER_JS, el):
+                    return comp
+            except Exception:
+                continue
+        return None
 
     def _escape_after_element(self, frame, el) -> bool:
-        """표/인용구 등 특정 요소(el) 바깥의 바로 다음 본문 줄로 커서를 확실히 옮긴다."""
+        """표/인용구(el) 바깥, 그 뒤쪽 본문 문단으로 커서를 옮긴다.
+
+        성공 판정은 _caret_free_after (선택 영역이 있고 · 본문 문단 안이고 · el 뒤쪽) 로만 한다.
+        표 위쪽 문단으로 올라가지 않도록 el 뒤쪽 문단만 대상으로 삼는다.
+        """
+        base = el
+        try:
+            if el is not None:
+                base = el.evaluate_handle("e => e.closest('.se-component') || e").as_element() or el
+        except Exception:
+            base = el
         try:
             self.page.keyboard.press("Escape")
-            sleep_ms(120)
-            # 1) el이 속한 최상위 컴포넌트의 바로 다음 형제(.se-text) 클릭
-            if el is not None:
-                nxt = el.evaluate_handle(
-                    "e => { const c = e.closest('.se-component') || e; return c.nextElementSibling; }"
-                ).as_element()
-                if nxt:
-                    nxt.scroll_into_view_if_needed()
-                    sleep_ms(100)
-                    box = nxt.bounding_box()
-                    if box and box["height"] > 0:
-                        self.page.mouse.click(box["x"] + 20, box["y"] + min(15, box["height"] / 2))
-                        sleep_ms(150)
-                        if not self._is_inside_table_or_quote(frame):
-                            return True
-                # 2) 다음 형제가 없으면 el 바로 아래 빈 공간 클릭
-                el.scroll_into_view_if_needed()
-                sleep_ms(100)
-                box = el.bounding_box()
+            sleep_ms(150)
+        except Exception:
+            pass
+        if self._caret_free_after(frame, base):
+            log("커서가 이미 컴포넌트 바깥 본문 문단에 있습니다.")
+            return True
+
+        # 1) 바로 뒤 본문 문단 클릭
+        for _ in range(2):
+            target = self._text_component_after(frame, base)
+            if target is None:
+                break
+            if self._click_text_component(target) and self._caret_free_after(frame, base):
+                log("컴포넌트 뒤 본문 문단으로 커서를 옮겼습니다.")
+                return True
+            self._wait(150)
+
+        # 2) 컴포넌트 아래 빈 공간 클릭 → 새 문단
+        if base is not None:
+            try:
+                base.scroll_into_view_if_needed(timeout=2000)
+                sleep_ms(120)
+                box = base.bounding_box()
                 if box:
-                    self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 34)
-                    sleep_ms(180)
-                    if not self._is_inside_table_or_quote(frame):
+                    self.page.mouse.click(
+                        box["x"] + min(60, max(20, box["width"] / 2)),
+                        box["y"] + box["height"] + 45,
+                    )
+                    sleep_ms(300)
+                    if self._caret_free_after(frame, base):
+                        log("컴포넌트 아래 빈 공간을 클릭해 커서를 빼냈습니다.")
                         return True
-            return self._caret_after_last_image(frame)
+                    target = self._text_component_after(frame, base)
+                    if target and self._click_text_component(target) and self._caret_free_after(frame, base):
+                        log("새로 생긴 문단으로 커서를 옮겼습니다.")
+                        return True
+            except Exception as exc:
+                log(f"컴포넌트 아래 클릭 실패: {type(exc).__name__}: {exc}", "WARN")
+
+        # 3) 키보드 폴백
+        for keys in (["Control+End"], ["ArrowDown"], ["ArrowDown", "ArrowDown"]):
+            try:
+                self.page.keyboard.press("Escape")
+                sleep_ms(80)
+                for k in keys:
+                    self.page.keyboard.press(k)
+                    sleep_ms(150)
+            except Exception:
+                continue
+            if self._caret_free_after(frame, base):
+                log(f"키보드({'+'.join(keys)})로 커서를 빼냈습니다.")
+                return True
+            target = self._text_component_after(frame, base)
+            if target and self._click_text_component(target) and self._caret_free_after(frame, base):
+                return True
+
+        # 4) 에디터 최하단 여백 클릭
+        try:
+            fbox = frame.frame_element().bounding_box()
+            if fbox:
+                self.page.mouse.click(
+                    fbox["x"] + min(120, max(40, fbox["width"] / 2)),
+                    fbox["y"] + fbox["height"] - 40,
+                )
+                sleep_ms(300)
+                if self._caret_free_after(frame, base):
+                    log("에디터 하단 여백 클릭으로 커서를 빼냈습니다.")
+                    return True
+                target = self._text_component_after(frame, base)
+                if target and self._click_text_component(target) and self._caret_free_after(frame, base):
+                    return True
+        except Exception:
+            pass
+
+        log(f"표/인용구 탈출 실패 — 현재 커서: {self._caret_info(frame)}", "ERROR")
+        return False
+
+    def _ensure_caret_free(self, frame) -> bool:
+        """블록을 쓰기 전에 커서가 본문 문단에 있는지 확인하고, 아니면 빼낸다."""
+        if self._caret_free(frame):
+            return True
+        el = None
+        try:
+            handle = frame.evaluate_handle(CARET_COMPONENT_JS)
+            el = handle.as_element() if handle else None
+        except Exception:
+            el = None
+        if el is not None:
+            log("커서가 표/인용구 안에 있어 다시 빼냅니다.", "WARN")
+            return self._escape_after_element(frame, el)
+        log(f"커서가 본문 문단 밖에 있습니다({self._caret_info(frame)}). 마지막 문단으로 옮깁니다.", "WARN")
+        return self._caret_after_last_image(frame)
+
+    def _caret_after_last_image(self, frame, el=None) -> bool:
+        """마지막 이미지 뒤쪽 본문 문단으로 커서를 옮긴다."""
+        base = el
+        try:
+            self.page.keyboard.press("Escape")
+            sleep_ms(140)
+            if base is None:
+                imgs = frame.query_selector_all(".se-component.se-image, .se-component-image")
+                base = imgs[-1] if imgs else None
+            target = self._text_component_after(frame, base)
+            if target and self._click_text_component(target) and self._caret_free_after(frame, base):
+                return True
+            if base is not None:
+                try:
+                    base.scroll_into_view_if_needed(timeout=2000)
+                    sleep_ms(100)
+                    box = base.bounding_box()
+                    if box:
+                        self.page.mouse.click(box["x"] + 20, box["y"] + box["height"] + 40)
+                        sleep_ms(250)
+                        if self._caret_free_after(frame, base):
+                            return True
+                        target = self._text_component_after(frame, base)
+                        if target and self._click_text_component(target) and self._caret_free_after(frame, base):
+                            return True
+                except Exception:
+                    pass
+            self.page.keyboard.press("Control+End")
+            sleep_ms(200)
+            return self._caret_free(frame)
         except Exception:
             return False
 
-    def _caret_after_last_image(self, frame) -> bool:
-        """표·인용구 바깥의 마지막 본문 문단으로 실제 마우스 클릭으로 커서를 옮긴다."""
+    # -- 표 --------------------------------------------------------------
+    @staticmethod
+    def _cell_text(cell) -> str:
         try:
-            self.page.keyboard.press("Escape")
-            sleep_ms(120)
-            texts = [
-                el for el in frame.query_selector_all(".se-component.se-text .se-text-paragraph")
-                if el.evaluate("e => !e.closest('.se-table, .se-quotation')")
-            ]
-            if texts:
-                last_t = texts[-1]
-                last_t.scroll_into_view_if_needed()
-                sleep_ms(100)
-                box = last_t.bounding_box()
-                if box:
-                    self.page.mouse.click(box["x"] + 20, box["y"] + box["height"] / 2)
-                    sleep_ms(140)
-                    if not self._is_inside_table_or_quote(frame):
-                        return True
+            return (cell.inner_text() or "").strip()
         except Exception:
+            try:
+                return (cell.text_content() or "").strip()
+            except Exception:
+                return ""
+
+    def _components(self, frame, selector: str, fallback: str = "") -> list:
+        """표/인용구 컴포넌트 목록. 컴포넌트 단위 선택자를 먼저 쓰고, 없을 때만 내부 요소 선택자로 떨어진다."""
+        try:
+            found = frame.query_selector_all(selector)
+        except Exception:
+            found = []
+        if found:
+            return found
+        if fallback:
+            try:
+                return frame.query_selector_all(fallback)
+            except Exception:
+                return []
+        return []
+
+    def _wait_new_table(self, frame, before: int, timeout_ms: int = 5000):
+        """표 버튼을 누른 뒤 새로 생긴 표 컴포넌트를 기다린다."""
+        deadline = time.time() + timeout_ms / 1000.0
+        while time.time() < deadline:
+            tables = self._components(frame, TABLE_SELECTOR, TABLE_FALLBACK_SELECTOR)
+            if len(tables) > before:
+                sleep_ms(350)
+                tables = self._components(frame, TABLE_SELECTOR, TABLE_FALLBACK_SELECTOR)
+                return tables[-1] if tables else None
+            sleep_ms(200)
+        return None
+
+    def _pick_table_grid_size(self, frame, want_rows: int, want_cols: int) -> bool:
+        """표 버튼이 크기 선택 그리드를 열었을 때, 원하는 행×열 칸을 고른다.
+
+        그리드 옆에 뜨는 '5 x 3' 같은 크기 표시를 읽어 원하는 크기일 때만 클릭한다. (잘못된 크기 표를 넣지 않기 위해)
+        """
+        if want_rows < 1 or want_cols < 1:
             return False
+        containers = [
+            ".se-popup-table",
+            "[class*='table-size']",
+            "[class*='tableSize']",
+            "[class*='table-grid']",
+            "[class*='tableGrid']",
+            ".se-table-picker",
+        ]
+        for sel in containers:
+            try:
+                boxes = frame.query_selector_all(sel)
+            except Exception:
+                continue
+            for box in boxes:
+                try:
+                    if not box.is_visible():
+                        continue
+                    raw = box.query_selector_all("td, button, li, div[class*='cell']")
+                except Exception:
+                    continue
+                rects = []
+                for c in raw:
+                    try:
+                        if not c.is_visible():
+                            continue
+                        b = c.bounding_box()
+                    except Exception:
+                        continue
+                    if not b or b["width"] < 8 or b["height"] < 8:
+                        continue
+                    rects.append((b, c))
+                if len(rects) < want_rows * want_cols:
+                    continue
+                # 같은 줄(y)끼리 묶어 그리드로 본다
+                rows: list[list] = []
+                for b, c in sorted(rects, key=lambda t: (t[0]["y"], t[0]["x"])):
+                    if rows and abs(rows[-1][0] - b["y"]) <= 3:
+                        rows[-1][1].append((b, c))
+                    else:
+                        rows.append([b["y"], [(b, c)]])
+                if len(rows) < want_rows:
+                    continue
+                cols_in_row = sorted(rows[want_rows - 1][1], key=lambda t: t[0]["x"])
+                if len(cols_in_row) < want_cols:
+                    continue
+                b, cell = cols_in_row[want_cols - 1]
+                try:
+                    self.page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+                    sleep_ms(220)
+                    label_text = ""
+                    for t in (box.inner_text() or "").split("\n"):
+                        if "x" in t.lower() or "×" in t:
+                            label_text += t + " "
+                    m = re.search(r"(\d+)\s*[x\u00d7]\s*(\d+)", label_text, re.I)
+                    if m and (int(m.group(1)), int(m.group(2))) != (want_rows, want_cols):
+                        log(
+                            f"표 크기 선택: 그리드 위치는 {want_rows}x{want_cols} 인데 표시는 "
+                            f"{m.group(1)}x{m.group(2)} 라서 클릭하지 않습니다.",
+                            "WARN",
+                        )
+                        continue
+                    cell.click()
+                    self._wait(500)
+                    return True
+                except Exception:
+                    continue
         return False
+
+    def _click_table_row_button(self, frame) -> bool:
+        """표 툴바의 '행 추가/아래에 행 삽입' 버튼을 찾아 누른다."""
+        containers = [
+            ".se-table-toolbar",
+            "[class*='table-toolbar']",
+            "[class*='tableToolbar']",
+            "[class*='se-table'] [class*='toolbar']",
+        ]
+        for sel in containers:
+            try:
+                boxes = frame.query_selector_all(sel)
+            except Exception:
+                continue
+            for box in boxes:
+                try:
+                    if not box.is_visible():
+                        continue
+                except Exception:
+                    continue
+                try:
+                    buttons = box.query_selector_all("button")
+                except Exception:
+                    continue
+                for btn in buttons:
+                    try:
+                        label = " ".join(
+                            filter(
+                                None,
+                                [
+                                    btn.get_attribute("title") or "",
+                                    btn.get_attribute("aria-label") or "",
+                                    (btn.inner_text() or "").strip(),
+                                ],
+                            )
+                        )
+                    except Exception:
+                        continue
+                    if "행" in label and any(k in label for k in ("추가", "삽입", "아래")):
+                        try:
+                            btn.click()
+                            return True
+                        except Exception:
+                            continue
+        return False
+
+    def _add_table_row(self, frame, tbl) -> bool:
+        """표에 행 하나를 추가한다. 마지막 칸에서 Tab 이 안 되면 툴바 버튼을 쓴다."""
+        def row_count() -> int:
+            try:
+                return len(tbl.query_selector_all("tr"))
+            except Exception:
+                return 0
+
+        before = row_count()
+        for _ in range(2):
+            try:
+                trs = tbl.query_selector_all("tr")
+            except Exception:
+                return False
+            if not trs:
+                return False
+            cells = trs[-1].query_selector_all("td, th, .se-table-cell")
+            if not cells:
+                return False
+            if not self._click_into(cells[-1]):
+                break
+            try:
+                self.page.keyboard.press("Tab")
+            except Exception:
+                break
+            self._wait(650)
+            if row_count() > before:
+                log(f"마지막 칸 Tab 으로 표에 행을 추가했습니다. ({before} → {row_count()}행)")
+                return True
+        if self._click_table_row_button(frame):
+            self._wait(700)
+            if row_count() > before:
+                log(f"표 툴바로 행을 추가했습니다. ({before} → {row_count()}행)")
+                return True
+        return row_count() > before
+
+    def _fill_table(self, frame, tbl, rows: list[list[str]], warnings: list[str]) -> list[list[str]]:
+        """표 칸을 행·열 순서대로 채운다. 채우지 못한 남은 행을 돌려준다."""
+        def all_trs():
+            try:
+                return tbl.query_selector_all("tr")
+            except Exception:
+                return []
+
+        trs = all_trs()
+        if not trs:
+            warnings.append("표 행을 찾지 못했습니다.")
+            return rows
+        first_cells = trs[0].query_selector_all("td, th, .se-table-cell")
+        if not first_cells:
+            warnings.append("표 칸을 찾지 못했습니다.")
+            return rows
+        if not self._click_into(first_cells[0]):
+            warnings.append("표 첫 칸으로 커서를 옮기지 못했습니다.")
+            return rows
+        n_cols = len(first_cells)
+        log(f"표 칸 입력 시작: {len(rows)}행 × {n_cols}열")
+        for r, row in enumerate(rows):
+            trs = all_trs()
+            if r >= len(trs):
+                if not self._add_table_row(frame, tbl):
+                    warnings.append(
+                        f"표 {r + 1}행을 추가하지 못해 남은 {len(rows) - r}행은 문장으로 대신 넣었습니다."
+                    )
+                    return list(rows[r:])
+                trs = all_trs()
+                if r >= len(trs):
+                    warnings.append(
+                        f"표 {r + 1}행을 추가하지 못해 남은 {len(rows) - r}행은 문장으로 대신 넣었습니다."
+                    )
+                    return list(rows[r:])
+            row_cells = trs[r].query_selector_all("td, th, .se-table-cell")
+            if not row_cells:
+                warnings.append(f"표 {r + 1}행의 칸을 찾지 못했습니다.")
+                return list(rows[r:])
+            for c, value in enumerate(row):
+                text = str(value)
+                tail = c >= len(row_cells)
+                target = row_cells[-1] if tail else row_cells[c]
+                if tail:
+                    warnings.append(
+                        f"표가 {n_cols}열이라 {r + 1}행 {c + 1}번째 값 '{text[:12]}'은 마지막 칸 뒤에 붙였습니다."
+                    )
+                if not self._click_into(target):
+                    warnings.append(f"표 {r + 1}행 {c + 1}번째 칸으로 커서를 옮기지 못했습니다.")
+                    continue
+                try:
+                    if tail or self._cell_text(target):
+                        self.page.keyboard.press("End")
+                        sleep_ms(40)
+                    self.page.keyboard.insert_text(text)
+                except Exception as exc:
+                    warnings.append(f"표 {r + 1}행 {c + 1}번째 칸 입력 실패: {type(exc).__name__}")
+                    continue
+                sleep_ms(90)
+                got = self._cell_text(target)
+                if text.replace(" ", "") and text.replace(" ", "") not in got.replace(" ", ""):
+                    warnings.append(
+                        f"표 {r + 1}행 {c + 1}번째 칸 입력이 확인되지 않았습니다. (기대: {text[:12]} / 실제: {got[:12]})"
+                    )
+        log("표 칸 입력 완료")
+        return []
+
+    def insert_table(self, frame, rows: list[list[str]], warnings: list[str]) -> bool:
+        """표를 넣고 칸을 다 채운 뒤 커서를 표 밖 본문 문단으로 빼낸다.
+
+        표를 못 넣으면 False 를 돌려주고(문장 대체는 호출한 쪽이 한다),
+        표는 들어갔는데 커서가 칸을 벗어나지 못하면 ComponentEscapeError 를 던져
+        본문이 칸 안으로 들어간 임시저장이 생기지 않게 한다.
+        """
+        if not rows:
+            return False
+        before = len(self._components(frame, TABLE_SELECTOR, TABLE_FALLBACK_SELECTOR))
+        # 표 아래에 빈 본문 문단을 미리 남긴다: Enter 2번 → ArrowUp 1번
+        try:
+            self.page.keyboard.press("Enter")
+            sleep_ms(90)
+            self.page.keyboard.press("Enter")
+            sleep_ms(90)
+            self.page.keyboard.press("ArrowUp")
+            sleep_ms(90)
+        except Exception:
+            pass
+        if not self._press_button(frame, TABLE_BUTTON_SELECTORS, "표", js_click=True):
+            return False
+        self._wait(700)
+        confirm = self._first_visible(
+            frame,
+            [
+                ".se-popup-table button[type='submit']",
+                ".se-table-popup button[type='submit']",
+                ".se-popup-table .se-popup-button-confirm",
+            ],
+        )
+        if confirm:
+            try:
+                confirm.click()
+                self._wait(400)
+            except Exception:
+                pass
+        tbl = self._wait_new_table(frame, before, timeout_ms=1600)
+        if tbl is None:
+            # 크기 선택 그리드가 뜬 경우에만 원하는 크기 칸을 고른다
+            if self._pick_table_grid_size(frame, len(rows), max(table_geometry(rows)[1], 1)):
+                tbl = self._wait_new_table(frame, before, timeout_ms=4000)
+        if tbl is None:
+            try:
+                self.page.keyboard.press("Escape")
+            except Exception:
+                pass
+            return False
+        try:
+            log(f"표가 들어갔습니다. 기본 {len(tbl.query_selector_all('tr'))}행")
+        except Exception:
+            pass
+
+        leftover = self._fill_table(frame, tbl, rows, warnings)
+        if leftover:
+            if not self._escape_after_element(frame, tbl):
+                raise ComponentEscapeError(
+                    "표에서 커서가 빠져나오지 않아 본문 작성을 멈췄습니다. "
+                    "본문이 표 칸으로 들어가는 것을 막으려고 임시저장하지 않습니다."
+                )
+            for row in leftover:
+                self.type_lines(" · ".join(str(c) for c in row))
+                self.page.keyboard.press("Enter")
+            return True
+        if not self._escape_after_element(frame, tbl):
+            raise ComponentEscapeError(
+                "표 칸을 다 채운 뒤 커서가 표 밖으로 빠져나오지 않아 본문 작성을 멈췄습니다. "
+                "본문이 표 칸으로 들어가는 것을 막으려고 임시저장하지 않습니다."
+            )
+        log("표 뒤 본문 문단으로 커서를 옮겼습니다.")
+        try:
+            final_rows = len(tbl.query_selector_all("tr"))
+            if final_rows > len(rows):
+                warnings.append(
+                    f"표가 {final_rows}행으로 들어가고 원고는 {len(rows)}행이라 아래 {final_rows - len(rows)}행이 비어 있습니다. "
+                    "화면에서 빈 행을 지워 주세요."
+                )
+        except Exception:
+            pass
+        return True
 
     # -- blocks ----------------------------------------------------------
     def write_blocks(self, frame, blocks: list[dict]) -> list[str]:
@@ -814,6 +1427,13 @@ class NaverWriter:
         self._focus_body(frame)
         for idx, block in enumerate(blocks):
             t = block["type"]
+            # 앞 블록(표·인용구)에서 커서를 빼내지 못했다면 여기서 다시 시도하고,
+            # 그래도 안 되면 본문이 칸 안으로 들어가지 않도록 작성을 중단한다.
+            if idx > 0 and not self._ensure_caret_free(frame):
+                raise ComponentEscapeError(
+                    f"{idx + 1}번째 블록({t}) 앞에서 커서가 표·인용구 안에 남아 있어 본문 작성을 중단했습니다. "
+                    "잘못된 임시저장을 만들지 않으려고 저장하지 않습니다."
+                )
             if t == "p":
                 self.type_lines(block.get("text", ""))
                 self.page.keyboard.press("Enter")
@@ -831,31 +1451,40 @@ class NaverWriter:
                 sleep_ms(80)
                 self.page.keyboard.press("ArrowUp")
                 sleep_ms(80)
-                before_quotes = len(frame.query_selector_all(".se-quotation, .se-component.se-quotation"))
+                before_quotes = len(self._components(frame, QUOTE_SELECTOR, QUOTE_FALLBACK_SELECTOR))
                 ok = self._press_button(frame, QUOTE_BUTTON_SELECTORS, "인용구", js_click=True)
                 if ok:
-                    self._wait(300)
-                    quotes = frame.query_selector_all(".se-quotation, .se-component.se-quotation")
-                    if len(quotes) > before_quotes and not self._is_inside_table_or_quote(frame):
-                        q_cell = quotes[-1].query_selector(".se-quote, .se-text-paragraph")
-                        if q_cell:
-                            q_cell.click()
-                            sleep_ms(100)
-                    q_lines = str(block.get("text", "")).split("\n")
-                    for qi, ql in enumerate(q_lines):
-                        if ql:
-                            self.page.keyboard.insert_text(ql)
-                        if qi < len(q_lines) - 1:
-                            self.page.keyboard.press("Enter")
-                    self._wait(250)
-                    quotes_after = frame.query_selector_all(".se-quotation, .se-component.se-quotation")
-                    if quotes_after:
-                        q_txt = (quotes_after[-1].inner_text() or "").strip()
-                        if not q_txt:
+                    self._wait(400)
+                    quotes = self._components(frame, QUOTE_SELECTOR, QUOTE_FALLBACK_SELECTOR)
+                    quote_el = quotes[-1] if len(quotes) > before_quotes else None
+                    if quote_el is None:
+                        warnings.append("인용구 컴포넌트를 찾지 못해 굵은 문단으로 대체했습니다.")
+                        self._bold()
+                        self.type_lines(block.get("text", ""))
+                        self._bold()
+                        self.page.keyboard.press("Enter")
+                    else:
+                        q_text = str(block.get("text", ""))
+                        q_cell = quote_el.query_selector(".se-quote, .se-text-paragraph") or quote_el
+                        if not self._click_into(q_cell):
+                            warnings.append("인용구 안으로 커서를 옮기지 못했습니다.")
+                        q_lines = q_text.split("\n")
+                        for qi, ql in enumerate(q_lines):
+                            if ql:
+                                self.page.keyboard.insert_text(ql)
+                            if qi < len(q_lines) - 1:
+                                self.page.keyboard.press("Enter")
+                        self._wait(250)
+                        got_q = self._cell_text(quote_el)
+                        if not got_q:
                             warnings.append("인용구 내용이 비어 있을 수 있습니다.")
-                    if not self._escape_after_element(frame, quotes_after[-1] if quotes_after else None):
-                        warnings.append("인용구에서 커서가 완전히 빠져나오지 않았을 수 있습니다.")
-                    self.page.keyboard.press("Enter")
+                        elif q_text.replace(" ", "")[:20] not in got_q.replace(" ", ""):
+                            warnings.append("인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.")
+                        if not self._escape_after_element(frame, quote_el):
+                            raise ComponentEscapeError(
+                                "인용구에서 커서가 빠져나오지 않아 본문 작성을 멈췄습니다. "
+                                "본문이 인용구 안으로 들어가는 것을 막으려고 임시저장하지 않습니다."
+                            )
                 else:
                     warnings.append("인용구 컴포넌트를 찾지 못해 굵은 문단으로 대체했습니다.")
                     self._bold()
@@ -863,8 +1492,8 @@ class NaverWriter:
                     self._bold()
                     self.page.keyboard.press("Enter")
             elif t == "list":
-                for idx, item in enumerate(block.get("items", []), start=1):
-                    self.page.keyboard.insert_text(f"{idx}) {item}")
+                for li, item in enumerate(block.get("items", []), start=1):
+                    self.page.keyboard.insert_text(f"{li}) {item}")
                     self.page.keyboard.press("Enter")
                 self.page.keyboard.press("Enter")
             elif t == "sticker":
@@ -886,10 +1515,10 @@ class NaverWriter:
                             if items:
                                 break
                     if items:
-                        idx = max(0, min(int(block.get("index", 0)), len(items) - 1))
+                        pick = max(0, min(int(block.get("index", 0)), len(items) - 1))
                         try:
-                            items[idx].scroll_into_view_if_needed()
-                            items[idx].click()
+                            items[pick].scroll_into_view_if_needed()
+                            items[pick].click()
                             self._wait(600)
                             close_btn = self._first_visible(frame, [".se-sidebar-close", "button[class*='sidebar'][class*='close']"])
                             if close_btn:
@@ -908,66 +1537,26 @@ class NaverWriter:
                 else:
                     warnings.append("스티커 버튼을 찾지 못해 건너뛰었습니다.")
             elif t == "table":
-                self.page.keyboard.press("Enter")
-                sleep_ms(80)
-                self.page.keyboard.press("ArrowUp")
-                sleep_ms(80)
-                rows = block.get("rows", [])
-                before_tables = len(frame.query_selector_all(".se-table-content, .se-component.se-table"))
-                ok = self._press_button(frame, TABLE_BUTTON_SELECTORS, "표", js_click=True)
-                if ok:
-                    self._wait(600)
-                    # 행·열 선택 팝업이 뜬 경우 확인 버튼 시도
-                    confirm_btn = self._first_visible(
-                        frame,
-                        [
-                            ".se-popup-table button[type='submit']",
-                            ".se-popup button.se-popup-button-confirm",
-                            "button[class*='confirm']",
-                        ],
-                    )
-                    if confirm_btn:
-                        try:
-                            confirm_btn.click()
-                            self._wait(500)
-                        except Exception:
-                            pass
-                    tables = frame.query_selector_all(".se-table-content, .se-component.se-table")
-                    if len(tables) > before_tables and rows:
-                        last_tbl = tables[-1]
-                        trs = last_tbl.query_selector_all("tr")
-                        if trs:
-                            try:
-                                for r_idx, row in enumerate(rows):
-                                    if r_idx >= len(trs):
-                                        break
-                                    row_cells = trs[r_idx].query_selector_all("td, th, .se-table-cell")
-                                    for c_idx, val in enumerate(row):
-                                        if c_idx >= len(row_cells):
-                                            break
-                                        row_cells[c_idx].click()
-                                        sleep_ms(100)
-                                        self.page.keyboard.insert_text(str(val))
-                                        sleep_ms(80)
-                                self._wait(200)
-                                if not self._escape_after_element(frame, last_tbl):
-                                    warnings.append("표에서 커서가 완전히 빠져나오지 않았을 수 있습니다.")
-                                self.page.keyboard.press("Enter")
-                            except Exception as exc:
-                                warnings.append(f"표 셀 입력 중 오류: {exc}")
-                        else:
-                            warnings.append("표 행을 찾지 못해 화면 확인이 필요합니다.")
-                    else:
-                        warnings.append("표가 자동 삽입되지 않아 문장으로 대체했습니다.")
-                        self.page.keyboard.press("Escape")
-                        for row in rows:
-                            self.page.keyboard.type(" · ".join(row), delay=self.typed)
-                            self.page.keyboard.press("Enter")
+                rows = [[str(c) for c in r] for r in (block.get("rows") or [])]
+                if not rows:
+                    warnings.append("표에 넣을 행이 없어 건너뛰었습니다.")
                 else:
-                    warnings.append("표 컴포넌트를 찾지 못해 항목별 문장으로 대체했습니다.")
-                    for row in rows:
-                        self.page.keyboard.type(" · ".join(row), delay=self.typed)
-                        self.page.keyboard.press("Enter")
+                    n_rows, n_cols = table_geometry(rows)
+                    log(
+                        f"표 삽입: {n_rows}행 × {n_cols}열 "
+                        f"(네이버 기본 {DEFAULT_TABLE_ROWS}행×{DEFAULT_TABLE_COLS}열)"
+                    )
+                    extra = table_extra_columns(rows, DEFAULT_TABLE_COLS)
+                    if extra:
+                        warnings.append(
+                            f"표에 {DEFAULT_TABLE_COLS}열을 넘는 칸이 {extra}개 있어 마지막 칸 뒤에 붙입니다. "
+                            "열을 더 쓰려면 표를 직접 넣어 주세요."
+                        )
+                    if not self.insert_table(frame, rows, warnings):
+                        warnings.append("표를 넣지 못해 항목별 문장으로 대체했습니다.")
+                        for row in rows:
+                            self.type_lines(" · ".join(row))
+                            self.page.keyboard.press("Enter")
             elif t == "image":
                 self.page.keyboard.press("Enter")
                 sleep_ms(80)

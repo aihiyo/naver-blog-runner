@@ -63,6 +63,33 @@ with tempfile.TemporaryDirectory() as td:
     except ValueError:
         check("잘못된 mode 차단", True)
 
+print("표 크기·행 추가 계산")
+check("5행×3열", runner.table_geometry([["a", "b", "c"]] * 5) == (5, 3))
+check("열이 다른 행이 섞여도 가장 긴 열 기준", runner.table_geometry([["a"], ["a", "b", "c"]]) == (2, 3))
+check("빈 표는 0행 0열", runner.table_geometry([]) == (0, 0))
+check("기본 3행 표에 5행을 넣으려면 2행 추가", runner.table_row_shortfall([["a"]] * 5, 3) == 2)
+check("3행짜리 표는 추가 필요 없음", runner.table_row_shortfall([["a"]] * 3, 3) == 0)
+check("이미 6행이면 추가 행 없음", runner.table_row_shortfall([["a"]] * 5, 6) == 0)
+check("3열을 넘는 칸 수 계산", runner.table_extra_columns([["a", "b", "c", "d"]], 3) == 1)
+check("수도계량기 표는 넘치는 열 없음", runner.table_extra_columns(
+    [["단계", "일 최저기온", "그때 할 일"], ["관심", "영하 5도보다 높음", "보온재 점검"]], 3
+) == 0)
+
+print("커서 위치 판정 (표 탈출 확인)")
+check("커서 판정 JS는 anchorNode 없음을 실패로 본다", "anchorNode" in runner.CARET_JS and "inText" in runner.CARET_JS)
+check("커서 판정 JS는 표·인용구 안을 구분", "se-table" in runner.CARET_JS and "se-quotation" in runner.CARET_JS)
+check(
+    "탈출 확인 JS는 본문 문단만 성공으로 본다",
+    "se-component.se-text" in runner.CARET_FREE_AFTER_JS and "se-table, .se-quotation" in runner.CARET_FREE_AFTER_JS,
+)
+check("탈출 확인 JS는 표보다 앞 문단을 실패로 본다", "compareDocumentPosition" in runner.CARET_FREE_AFTER_JS and "& 4" in runner.CARET_FREE_AFTER_JS)
+check("표/인용구 선택자는 컴포넌트 기준 하나", runner.TABLE_SELECTOR == ".se-component.se-table")
+check("표 탈출 실패 예외 존재", issubclass(runner.ComponentEscapeError, RuntimeError))
+check(
+    "표 입력·탈출 메서드가 러너에 있음",
+    all(hasattr(runner.NaverWriter, n) for n in ("insert_table", "_fill_table", "_add_table_row", "_escape_after_element")),
+)
+
 print("에셋 경로")
 sample = runner.JOBS / "assets" / "selftest.jpg"
 sample.parent.mkdir(parents=True, exist_ok=True)
