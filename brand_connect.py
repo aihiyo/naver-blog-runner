@@ -1107,6 +1107,11 @@ def parse_args(argv=None):
 
 
 def main(argv=None) -> int:
+    try:
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except Exception:
+        pass
     args = parse_args(argv)
     cfg = load_config()
     use_git = not args.no_git and bool(cfg.get("git_enabled", True))
