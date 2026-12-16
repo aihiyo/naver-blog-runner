@@ -482,6 +482,7 @@ def affiliate_spec(job: dict) -> dict:
                 "product_url": str(raw.get("product_url") or ""),
                 "product_ids": [],
                 "tokens": [],
+                "min_price": raw.get("min_price") or raw.get("expected_price") or None,
                 "placeholder": str(raw.get("placeholder") or AFFILIATE_PLACEHOLDER),
             }
         return {}

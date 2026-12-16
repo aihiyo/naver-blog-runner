@@ -479,6 +479,14 @@ ISSUE_BUTTON_RE = re.compile(r"링크\s*발급|발급하기|^발급$")
 MATCH_THRESHOLD = 60
 # 상품 찾기 검색 카드에서 '같은 상품'으로 인정할 최소 점수
 CARD_MATCH_THRESHOLD = 40
+# product_url 의 상품번호가 카드 링크에 그대로 있으면 무조건 이 상품 (다른 점수보다 우선)
+EXACT_ID_SCORE = 1000
+# 검색 카드 제목에 있으면 '다른 상품(소모품·액세서리)'으로 보는 키워드.
+# 원고 product_name 에 같은 단어가 있으면(필터 상품 등) 허용한다.
+ACCESSORY_KEYWORDS = (
+    "소모품", "호환", "패드", "필터", "더스트백", "물걸레", "브러시",
+    "케이스", "파우치", "거치대", "액세서리", "부품", "교체용",
+)
 
 
 def _unique(items) -> list:
@@ -533,6 +541,7 @@ def normalize_affiliate_spec(raw) -> dict:
       product_url  원본 브랜드스토어 URL 또는 상품번호
       product_name 상품명 (매칭 보조)
       placeholder  본문에서 링크 자리를 표시하는 문구
+      min_price    판매가 하한(원). expected_price 도 같은 뜻. 이보다 싼 카드는 소모품으로 보고 탈락
     """
     if isinstance(raw, str):
         raw = {"query": raw}
@@ -546,6 +555,12 @@ def normalize_affiliate_spec(raw) -> dict:
         return {}
     ids = product_ids_from_url(product_url) + [str(x).strip() for x in (raw.get("product_ids") or [])]
     tokens = name_tokens(product_name) or name_tokens(query)
+    min_price_raw = raw.get("min_price")
+    if min_price_raw in (None, ""):
+        min_price_raw = raw.get("expected_price")
+    min_price = _to_int(min_price_raw) if min_price_raw not in (None, "") else None
+    if min_price is not None and min_price <= 0:
+        min_price = None
     return {
         "query": query or product_name,
         "product_url": product_url,
@@ -553,18 +568,68 @@ def normalize_affiliate_spec(raw) -> dict:
         "placeholder": placeholder,
         "product_ids": [i for i in _unique(ids) if i],
         "tokens": tokens,
+        "min_price": min_price,
     }
 
 
+def _item_price(item: dict) -> int | None:
+    """상품 dict(발급 링크 표)나 검색 카드 dict 에서 현재 판매가(원)를 읽는다."""
+    if not item:
+        return None
+    for key in ("price", "sale_price"):
+        val = item.get(key)
+        if isinstance(val, (int, float)) and val > 0:
+            return int(val)
+        if isinstance(val, str) and val.strip():
+            got = _to_int(val)
+            if got:
+                return got
+    for key in ("sale_text", "price_text"):
+        txt = str(item.get(key) or "")
+        amounts = [int(x.replace(",", "")) for x in re.findall(r"([\d,]+)\s*원", txt)]
+        if amounts:
+            return amounts[-1]
+    return None
+
+
+def _accessory_mismatch(name: str, spec: dict) -> str:
+    """카드 제목에 소모품·액세서리 키워드가 있는데 원고 product_name 에는 없으면 그 키워드."""
+    if not name or not spec:
+        return ""
+    pn = str(spec.get("product_name") or "")
+    flat_pn = flat_text(pn)
+    for kw in ACCESSORY_KEYWORDS:
+        if kw in name and kw not in pn and kw not in flat_pn:
+            return kw
+    return ""
+
+
+def hard_reject_reason(item: dict, spec: dict) -> str:
+    """가격 하한·소모품 키워드로 '다른 상품'이 확실한 경우 그 이유. 아니면 ''."""
+    if not item or not spec:
+        return ""
+    min_price = spec.get("min_price")
+    price = _item_price(item)
+    if min_price and price is not None and price < min_price:
+        return f"가격 {price:,}원이 하한 {int(min_price):,}원보다 낮음"
+    kw = _accessory_mismatch(str(item.get("name") or ""), spec)
+    if kw:
+        return f"소모품·액세서리 키워드 '{kw}'"
+    return ""
+
+
 def match_score(item: dict, spec: dict) -> int:
-    """상품 하나가 spec 과 얼마나 같은 상품인지 (0~100). 0 이면 남의 상품으로 본다."""
+    """상품 하나가 spec 과 얼마나 같은 상품인지. 0 이면 다른 상품, 1000 이면 상품번호 확정."""
     if not item or not spec:
         return 0
     name = str(item.get("name") or "")
     urls = " ".join(str(item.get(k) or "") for k in ("product_url", "affiliate_url"))
     want_ids = set(spec.get("product_ids") or [])
-    if want_ids and set(product_ids_from_url(urls)) & want_ids:
-        return 100
+    if want_ids and (set(product_ids_from_url(urls)) & want_ids or any(i in urls for i in want_ids)):
+        return EXACT_ID_SCORE
+    # 가격 하한보다 싼 카드(소모품)와 원고 상품명에 없는 액세서리 키워드 카드는 즉시 탈락
+    if hard_reject_reason(item, spec):
+        return 0
 
     pn = flat_text(spec.get("product_name") or "")
     fn = flat_text(name)
@@ -598,12 +663,24 @@ def match_existing_link(items: list[dict], spec: dict) -> dict | None:
     return best if best_score >= MATCH_THRESHOLD else None
 
 
+def _card_match_item(card: dict) -> dict:
+    """검색 카드(JS 원본)를 match_score 가 읽는 상품 dict 로 바꾼다 (가격 포함)."""
+    item = {
+        "name": card.get("name"),
+        "product_url": card.get("href") or card.get("product_url") or "",
+    }
+    price = _item_price(card)
+    if price is not None:
+        item["price"] = price
+    return item
+
+
 def pick_search_card(cards: list[dict], spec: dict) -> dict | None:
     """상품 찾기 검색 결과 카드 중 같은 상품을 고른다. 확실한 후보가 없으면 None."""
     best = None
     best_score = 0
     for card in cards or []:
-        score = match_score({"name": card.get("name"), "product_url": card.get("href")}, spec)
+        score = match_score(_card_match_item(card), spec)
         if score > best_score:
             best, best_score = card, score
     return best if best_score >= CARD_MATCH_THRESHOLD else None
@@ -1561,7 +1638,7 @@ def _issue_in_tab(page, account: str, spec: dict, logf) -> dict:
         card = pick_search_card(cards, spec)
         note = ""
         if card is None:
-            if len(cards) == 1:
+            if len(cards) == 1 and not hard_reject_reason(_card_match_item(cards[0]), spec):
                 card = cards[0]
                 note = "이름이 정확히 맞는 카드가 없어 검색 결과 1건으로 진행했습니다. "
             else:

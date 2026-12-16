@@ -255,6 +255,78 @@ issued_rows = [
 hit = bc.match_existing_link(issued_rows, spec_d)
 check("기존 발급 링크 매칭", hit is issued_rows[0], hit)
 check("다른 상품만 있으면 None", bc.match_existing_link([issued_rows[1]], spec_d) is None)
+
+print("소모품·액세서리 오매칭 방지 (가격 하한·키워드·상품번호)")
+spec_min = bc.normalize_affiliate_spec({
+    "query": "로보락 S10 MaxV Ultra",
+    "product_name": "로보락 S10 MaxV Ultra",
+    "product_url": "https://brand.naver.com/roborock/products/13069025259",
+    "min_price": 1000000,
+})
+check("spec: min_price 읽음", spec_min["min_price"] == 1000000, spec_min)
+expected_spec = bc.normalize_affiliate_spec({
+    "query": "세탁기",
+    "product_name": "삼성 WD90F25CHY 비스포크 AI콤보 세탁기건조기 일체형 25kg+18kg 1등급",
+    "expected_price": "1,700,000",
+})
+check("spec: expected_price 별칭", expected_spec["min_price"] == 1700000, expected_spec)
+check("spec: min_price 없으면 None", spec_d.get("min_price") is None, spec_d)
+
+card_main = {
+    "name": "로보락 S10 MaxV Ultra 로봇청소기 화이트",
+    "href": "https://brandconnect.naver.com/1018265485397984/affiliate/products/111",
+    "sale_text": "할인가 1,560,000원",
+    "price_text": "1,890,000원 17% 할인가 1,560,000원",
+}
+card_pad = {
+    "name": "로보락 S10 MaxV Ultra 호환 물걸레 패드 4개",
+    "href": "https://brandconnect.naver.com/1018265485397984/affiliate/products/999",
+    "sale_text": "할인가 9,900원",
+    "price_text": "12,000원 18% 할인가 9,900원",
+}
+card_cheap_same_name = {
+    "name": "로보락 S10 MaxV Ultra",
+    "href": "https://brandconnect.naver.com/1018265485397984/affiliate/products/998",
+    "sale_text": "할인가 19,900원",
+    "price_text": "19,900원",
+}
+check("본체 카드 매칭", bc.pick_search_card([card_pad, card_main], spec_min) is card_main)
+check("소모품 키워드 카드 → 0점", bc.match_score({"name": card_pad["name"], "product_url": card_pad["href"], "price": 9900}, spec_min) == 0)
+check("이름 같아도 가격 하한 미만이면 0점", bc.match_score({"name": card_cheap_same_name["name"], "product_url": card_cheap_same_name["href"], "price": 19900}, spec_min) == 0)
+check("가격 미상 카드라도 소모품 키워드면 0점", bc.match_score({"name": card_pad["name"], "product_url": card_pad["href"]}, spec_min) == 0)
+check("검색 카드(원본 dict) 가격으로 소모품 탈락", bc.pick_search_card([card_cheap_same_name, card_main], spec_min) is card_main)
+check("액세서리 카드만 있으면 None", bc.pick_search_card([card_pad], spec_min) is None)
+
+card_id_hit = {
+    "name": "로보락 S10 MaxV Ultra 로봇청소기",
+    "href": "https://brandconnect.naver.com/1/affiliate/products/13069025259",
+}
+check("상품번호가 카드 링크에 있으면 1000점", bc.match_score({"name": card_id_hit["name"], "product_url": card_id_hit["href"]}, spec_min) == bc.EXACT_ID_SCORE == 1000)
+
+spec_filter = bc.normalize_affiliate_spec({
+    "query": "다이슨 필터",
+    "product_name": "다이슨 공기청정기 필터",
+    "product_url": "https://brand.naver.com/dyson/products/12345678",
+})
+check("상품명에 있는 키워드는 액세서리로 보지 않음", bc.hard_reject_reason({"name": "다이슨 공기청정기 필터 정품", "price": 99000}, spec_filter) == "")
+check("상품명에 없는 키워드는 액세서리로 봄", bc.hard_reject_reason({"name": "다이슨 공기청정기 호환 필터", "price": 99000}, spec_min) != "")
+
+issued_cheap = {
+    "name": "로보락 S10 MaxV Ultra 호환 물걸레 패드",
+    "price": 9900,
+    "affiliate_url": "https://naver.me/cheappad",
+    "product_url": "https://brandconnect.naver.com/1/affiliate/products/777",
+}
+check("발급 기록의 소모품 링크는 재사용하지 않음", bc.match_existing_link([issued_cheap], spec_min) is None)
+
+try:
+    import runner as _runner_aff
+    _jspec = _runner_aff.affiliate_spec({"affiliate_product": {
+        "query": "노트북", "product_name": "삼성 갤럭시북 15세대 Ultra5", "product_url": "https://brandconnect.naver.com/1/affiliate/products/912709691773888", "min_price": 1200000,
+    }})
+    check("runner.affiliate_spec: min_price 전달", _jspec.get("min_price") == 1200000, _jspec)
+except Exception as _exc:  # noqa: BLE001
+    check("runner.affiliate_spec: min_price 전달", False, _exc)
 check("naver.me 추출", bc.extract_naver_me("복사 https://naver.me/XyZ_123-abc 끝") == "https://naver.me/XyZ_123-abc")
 
 print("스페이스 번호 추출 (주소·스크립트·본문)")

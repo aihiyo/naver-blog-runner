@@ -158,6 +158,7 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 | `affiliate_product.query` | 상품 찾기 검색어 |
 | `affiliate_product.product_url` | 원본 브랜드스토어 URL 또는 상품번호 |
 | `affiliate_product.product_name` | 상품명 (검색 결과 카드 매칭용) |
+| `affiliate_product.min_price` | 판매가 하한(원, 선택). 이보다 싼 검색 카드는 소모품·액세서리로 보고 매칭에서 뺍니다 (`expected_price` 도 같은 뜻) |
 | `affiliate_product.placeholder` | 자리 문구 (기본값 `[여기에 쇼핑커넥트 상품 링크 삽입]`) |
 | `affiliate_account` | 링크를 발급할 계정. 브랜드 커넥트 가입 계정은 `moonikotin`(포트 9222, 스페이스 `1018265485397984`) 하나뿐이라 `gkwlgh20` 글은 자동으로 `moonikotin` 크롬 CDP 로 발급합니다. |
 
