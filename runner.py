@@ -2858,11 +2858,15 @@ def main() -> int:
             if use_git:
                 git_pull()
                 if self_path.stat().st_mtime != self_mtime:
+                    # 재시작하는 .bat 이 바로 다음 프로세스를 띄우므로, 잠금을 먼저 놓는다
+                    # (종료 직전까지 잠금 파일이 남아 새 프로세스가 '이미 실행 중' 으로 막히는 일 방지)
+                    release_account_lock(LOG_TAG or "all")
                     log("runner.py 가 업데이트되어 자동 재시작합니다.")
                     return 42
             code = run_once(cfg, dry_run=False, use_git=use_git, only=args.only, account=args.account)
             if code == 2:
                 log("로그인이 필요해 감시를 멈춥니다. 로그인 후 다시 실행해 주세요.", "ERROR")
+                release_account_lock(LOG_TAG or "all")
                 return 2
         except KeyboardInterrupt:
             log("사용자가 중단했습니다.")
