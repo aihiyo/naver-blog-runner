@@ -430,6 +430,33 @@ else:
                 check("첫 번째 작성이 완전히 끝난 뒤 두 번째가 시작", spans[1][0] >= spans[0][1], spans)
                 check("각 작성 구간이 실제로 이어짐", all(b > a for a, b in spans), spans)
         check("테스트 뒤 쓰기 잠금 파일이 남아 있지 않음", not wlock.exists())
+
+        # 잠금 파일을 만들 수 없는 경로(권한·경로 문제)에서 무한 루프에 빠지지 않는다
+        with tempfile.TemporaryDirectory() as td:
+            blocker = Path(td) / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            bad = blocker / "sub" / ".runner_write.lock"
+            _real_wlock = runner.WRITE_LOCK
+            runner.WRITE_LOCK = bad
+            try:
+                start = time.time()
+                okw5 = runner.acquire_write_lock(wait_s=60, poll_s=0.1)
+                spent = time.time() - start
+            finally:
+                runner.WRITE_LOCK = _real_wlock
+                runner.release_write_lock()
+            check("쓰기 잠금 파일을 못 만들면 무한 루프 없이 건너뜀", okw5 is False and spent < 5, (okw5, spent))
+
+            _orig_path = runner.account_lock_path
+            runner.account_lock_path = lambda _a: bad
+            try:
+                start = time.time()
+                ok5, why5 = runner.acquire_account_lock("bad-path")
+                spent = time.time() - start
+            finally:
+                runner.account_lock_path = _orig_path
+            check("계정 잠금 파일을 못 만들면 무한 루프 없이 거부", ok5 is False and spent < 5 and "만들지 못했" in why5,
+                  (ok5, why5, spent))
     finally:
         runner.release_write_lock()
         _owner, _ = runner._read_lock(wlock)

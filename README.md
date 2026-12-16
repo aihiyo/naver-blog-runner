@@ -224,7 +224,7 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 `--no-git`으로 git 없이 폴더만으로 시험할 수 있습니다.
 `--only 2026-12-13-moonikotin-boiler-away-mode` 처럼 한 건만 골라 돌릴 수도 있습니다.
 
-브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(119항목).
+브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(121항목).
 표 블록(칸 입력·행 추가·탈출 확인)은 브라우저 없이 흉내 낸 점검을 따로 돌립니다: `python test_table_logic.py`(13항목).
 
 ---

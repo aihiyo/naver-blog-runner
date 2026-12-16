@@ -395,8 +395,8 @@ def _holder_state(path: Path) -> str:
 
 def _write_lock_file(path: Path, note: str = "") -> bool:
     """락 파일을 원자적으로(O_EXCL) 만든다. 이미 있으면 False."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
@@ -472,6 +472,9 @@ def acquire_account_lock(account: str) -> tuple[bool, str]:
             return False, why
         if _write_lock_file(path, note=key):
             return True, ""
+        if not path.exists():
+            # 파일을 아예 만들지 못했습니다(권한·경로 문제). 여기서 계속 돌면 영원히 반복한다.
+            return False, f"계정 잠금 파일을 만들지 못했습니다: {path}"
         state = _holder_state(path)
         if state == "alive":
             pid, _ = _read_lock(path)
@@ -545,6 +548,9 @@ def acquire_write_lock(
             _write_lock_held = True
             _start_write_heartbeat()
             return True
+        if not WRITE_LOCK.exists():
+            log("쓰기 잠금 파일을 만들지 못해 이번 주기에는 건너뜁니다(권한·경로 확인).", "ERROR")
+            return False
         state = _holder_state(WRITE_LOCK)
         if state == "alive":
             pid, _ = _read_lock(WRITE_LOCK)
