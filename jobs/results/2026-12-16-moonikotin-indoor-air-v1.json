@@ -1,0 +1,21 @@
+{
+  "id": "2026-12-16-moonikotin-indoor-air-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-16T14:20:39",
+  "finishedAt": "2026-12-16T14:21:37",
+  "url": "",
+  "warnings": [
+    "표 4행을 추가하지 못해 남은 2행은 문장으로 대신 넣었습니다."
+  ],
+  "tagsToApply": [
+    "#겨울철실내공기질",
+    "#환기방법",
+    "#실내공기정화",
+    "#이산화탄소",
+    "#초미세먼지",
+    "#공기청정기",
+    "#겨울생활정보"
+  ]
+}
