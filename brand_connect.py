@@ -1,0 +1,1184 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+네이버 브랜드 커넥트(쇼핑 커넥트) 실적·상품 조회 — 노트북 크롬 CDP 연결용
+
+- 노트북에서 이미 로그인된 크롬(디버깅 포트 9222 / 9224)에 Playwright CDP 로 붙어
+  brandconnect.naver.com 의 스페이스를 자동으로 찾고,
+  1) '판매 실적' 탭: 최근 30일 / 전체 누적 클릭·주문·전환율·판매 개수·판매 금액·예상 수익,
+     판매 상품 내역
+  2) '상품 찾기' 탭: 예상 수익(또는 수수료) 높은 순 상품 10~20개
+     (상품명, 스토어/판매처, 할인가·판매가, 수수료율, 예상 수익, 상품 URL)
+  3) '발급 링크 관리' 탭: 최근 발급한 링크 20개
+  를 읽어 reports/brand_connect.json 에 저장하고 git commit · push 를 시도합니다.
+
+사용법
+    python brand_connect.py                 # moonikotin · gkwlgh20 두 계정 모두 조회
+    python brand_connect.py --account moonikotin   # 한 계정만 (나머지 계정 결과는 유지)
+    python brand_connect.py --no-git        # git 커밋·푸시 없이 JSON 저장만
+    python brand_connect.py --headed        # 크롬 창을 앞으로 올려 동작을 눈으로 확인
+
+전제
+    - start_all.bat (또는 start_chrome_moonikotin.bat / start_chrome_gkwlgh20.bat)으로
+      띄운 크롬 창 두 개가 떠 있어야 합니다. (9222 · 9224)
+    - 각 크롬 창에 해당 네이버 계정으로 로그인이 살아 있어야 합니다.
+      로그인이 풀렸으면 그 크롬 창에서 로그인한 뒤 다시 실행하세요.
+
+결과
+    reports/brand_connect.json
+    → 폰의 피클 앱 > 📌 피클 컨트롤 보드 > 🛍️ 브랜드 커넥트 탭에서 그대로 보입니다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+REPORT_PATH = ROOT / "reports" / "brand_connect.json"
+LOG_PATH = ROOT / "logs" / "brand_connect.log"
+
+BRAND_BASE = "https://brandconnect.naver.com"
+SCHEMA_VERSION = 1
+
+# 계정 정의: 크롬 CDP 포트(config.json account_ports 우선) + 알려진 스페이스(없으면 자동 감지)
+ACCOUNTS = [
+    {"account": "moonikotin", "naver_id": "gkwlgh0513", "space_id": "1018265485397984"},
+    {"account": "gkwlgh20", "naver_id": "gkwlgh20", "space_id": ""},
+]
+DEFAULT_PORTS = {"moonikotin": 9222, "gkwlgh20": 9224}
+
+# 상품명으로 IT·가전 여부를 느슨하게 태깅할 때 쓰는 키워드
+IT_KEYWORDS = [
+    "노트북", "데스크탑", "데스크톱", "모니터", "TV", "텔레비전", "프로젝터", "빔프로젝터",
+    "태블릿", "스마트폰", "갤럭시", "아이폰", "워치", "스마트워치", "이어폰", "헤드폰",
+    "이어버드", "헤드셋", "스피커", "사운드바", "키보드", "마우스", "공유기", "SSD",
+    "외장하드", "충전기", "보조배터리", "케이블", "웹캠", "프린터", "스캐너", "모니터암",
+    "냉장고", "김치냉장고", "세탁기", "건조기", "에어컨", "공기청정기", "청소기",
+    "로봇청소기", "정수기", "가습기", "제습기", "전자레인지", "에어프라이어", "인덕션",
+    "전기밥솥", "커피머신", "믹서기", "블렌더", "토스터", "다리미", "스팀다리미",
+    "드라이어", "헤어드라이어", "비데", "안마의자", "마사지기", "식기세척기", "오븐",
+    "AI콤보", "스타일러", "제습", "가전", "충전", "노이즈캔슬링",
+]
+
+# 발급 링크 관리 표에서 시도해 볼 정렬 이름(정확히 일치하는 요소만 클릭)
+SORT_LABELS = ["예상 수익 높은 순", "수수료 높은 순"]
+
+# 상품 찾기 검색(/affiliate/products/search?query=)에 넣을 IT·가전 키워드
+DEFAULT_IT_QUERIES = [
+    "노트북", "모니터", "TV", "공기청정기",
+    "로봇청소기", "가습기", "냉장고", "세탁기",
+]
+SEARCH_PATH = "/affiliate/products/search"
+
+
+# ---------------------------------------------------------------- 로그 / 유틸
+
+def log(msg: str, level: str = "INFO") -> None:
+    line = f"[{datetime.now().strftime('%H:%M:%S')}] {level:<7} {msg}"
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "replace").decode("ascii"), flush=True)
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as fp:
+            fp.write(f"{datetime.now().isoformat(timespec='seconds')} {level} {msg}\n")
+    except OSError:
+        pass
+
+
+def norm_ws(text: str) -> str:
+    """줄바꿈·연속 공백을 한 칸으로 접는다."""
+    return re.sub(r"\s+", " ", str(text or "").replace("\u00a0", " ")).strip()
+
+
+def _to_int(value) -> int | None:
+    try:
+        digits = re.sub(r"[^\d]", "", str(value))
+        return int(digits) if digits else None
+    except Exception:
+        return None
+
+
+def _to_float(value) -> float | None:
+    try:
+        return float(str(value).replace(",", ""))
+    except Exception:
+        return None
+
+
+def now_label() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------------- 파서 (브라우저 없이도 시험 가능)
+
+_NUM = r"([\d,]+)"
+
+
+def parse_latest_update(text: str) -> str:
+    """'최근 업데이트 : 2026. 12. 01' → '2026.12.01'"""
+    m = re.search(r"최근\s*업데이트\s*[:：]?\s*(\d{4}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2})", norm_ws(text))
+    if not m:
+        return ""
+    return re.sub(r"\s+", "", m.group(1))
+
+
+def parse_sales_summary(text: str) -> dict:
+    """판매 실적 '실적 요약' 영역의 숫자 6개를 읽는다. 못 찾은 값은 None."""
+    t = norm_ws(text)
+
+    def num(pattern: str):
+        m = re.search(pattern, t)
+        return _to_int(m.group(1)) if m else None
+
+    clicks = num(r"클릭\s*수\s*" + _NUM + r"\s*회")
+    orders = num(r"(?:상품\s*)?주문\s*건수\s*" + _NUM + r"\s*건")
+    sold_count = num(r"판매\s*개수\s*" + _NUM + r"\s*개")
+    sales_amount = num(r"판매\s*금액\s*" + _NUM + r"\s*원")
+    expected = num(r"예상\s*수익\s*" + _NUM + r"\s*원")
+    conv = None
+    m = re.search(r"전환율\s*([\d.]+)\s*%", t)
+    if m:
+        conv = _to_float(m.group(1))
+    return {
+        "clicks": clicks,
+        "orders": orders,
+        "conversion_rate": conv,
+        "sold_count": sold_count,
+        "sales_amount": sales_amount,
+        "expected_revenue": expected,
+    }
+
+
+def _header_index(headers: list[str], *keywords: str):
+    for kw in keywords:
+        for i, h in enumerate(headers):
+            if kw and kw in (h or ""):
+                return i
+    return None
+
+
+def _looks_like_header(cells: list[str]) -> bool:
+    joined = " ".join(cells or [])
+    return any(k in joined for k in ("상품명", "상품", "스토어", "수수료", "예상 수익", "판매 금액", "수량"))
+
+
+def _looks_like_product_header(headers: list[str]) -> bool:
+    joined = " ".join(headers or [])
+    if "상품" not in joined:
+        return False
+    return any(k in joined for k in ("수수료", "예상 수익", "예상수익", "할인가", "판매가", "스토어", "URL"))
+
+
+def _prepare_table(table: dict):
+    """(headers, rows) 로 정리. 머리글 행이 tbody 첫 줄에 있으면 머리글로 옮긴다."""
+    headers = [str(h or "").strip() for h in (table.get("headers") or [])]
+    rows = list(table.get("rows") or [])
+    if not headers and rows and _looks_like_header(rows[0].get("cells") or []):
+        headers = [str(c or "").strip() for c in rows[0].get("cells") or []]
+        rows = rows[1:]
+    return headers, rows
+
+
+def parse_price_cell(cell: str):
+    """'19,900원 39,900원' → (19900, 39900). 첫 값은 할인가(판매가), 둘째는 정가."""
+    amounts = [int(x.replace(",", "")) for x in re.findall(r"([\d,]+)\s*원", str(cell or ""))]
+    if not amounts:
+        return None, None
+    return amounts[0], (amounts[1] if len(amounts) > 1 else None)
+
+
+def parse_rate_cell(cell: str):
+    """'8%' → (8.0, ''), '48% 추가 3%' → (48.0, '추가 3%')"""
+    s = str(cell or "")
+    m = re.search(r"([\d.]+)\s*%", s)
+    rate = float(m.group(1)) if m else None
+    extra = ""
+    m2 = re.search(r"추가\s*([\d.]+)\s*%", s)
+    if m2:
+        extra = f"추가 {m2.group(1)}%"
+    return rate, extra
+
+
+def _pick_product_link(links: list[str], url_cell: str) -> tuple[str, str]:
+    """(affiliate_url, product_url) — 발급 링크(URL 셀/naver.me)와 상품 상세 링크를 고른다."""
+    affiliate = ""
+    product_url = ""
+    cell_urls = re.findall(r"https?://[^\s\"'<>]+", str(url_cell or ""))
+    if cell_urls:
+        affiliate = cell_urls[0]
+    for href in links or []:
+        if not href:
+            continue
+        if "naver.me/" in href and not affiliate:
+            affiliate = href
+        if ("/affiliate/products/" in href or "/affiliates/" in href) and not product_url:
+            product_url = href
+    if not product_url:
+        for href in links or []:
+            if href.startswith("http") and "brandconnect.naver.com" in href:
+                product_url = href
+                break
+    if not product_url and not affiliate:
+        for href in links or []:
+            if href.startswith("http"):
+                product_url = href
+                break
+    return affiliate, product_url
+
+
+def parse_product_items(tables: list[dict], with_issue_info: bool = False) -> list[dict]:
+    """상품 찾기 / 발급 링크 관리 표를 상품 목록으로 바꾼다.
+
+    표 머리글: 상품명 | 스토어 | 할인가(판매가) | 수수료 | 예상 수익 | 진행 상태 | 링크 발급일 | URL
+    머리글이 없으면 이 순서(위치)로 읽는다.
+    """
+    items: list[dict] = []
+    for table in tables or []:
+        headers, rows = _prepare_table(table)
+        joined = " ".join(headers)
+        prod_table = _looks_like_product_header(headers)
+        if headers and not prod_table:
+            # 상품 표가 아닌 다른 표(필터·합계 등)는 건너뛴다.
+            continue
+        has_header = bool(headers)
+        if has_header:
+            idx = {
+                "name": _header_index(headers, "상품명", "상품"),
+                "store": _header_index(headers, "스토어", "판매처", "브랜드"),
+                "price": _header_index(headers, "할인가", "판매가", "가격"),
+                "rate": _header_index(headers, "수수료"),
+                "expected": _header_index(headers, "예상 수익", "예상수익"),
+                "status": _header_index(headers, "진행 상태", "진행", "상태"),
+                "issued_at": _header_index(headers, "발급일", "등록일", "날짜"),
+                "url": _header_index(headers, "URL", "링크"),
+            }
+        else:
+            idx = None
+        for row in rows:
+            cells = [str(c or "").strip() for c in (row.get("cells") or [])]
+            if not cells or len(cells) < 3:
+                continue
+            if has_header and len(cells) < 4:
+                continue
+            link_set = list(row.get("links") or [])
+            if idx is None:
+                # 머리글 없는 표: 위치로 읽되 가격/수수료가 있는 행만 상품으로 본다.
+                m = {
+                    "name": 0, "store": 1, "price": 2, "rate": 3, "expected": 4,
+                    "status": 5, "issued_at": 6, "url": 7,
+                }
+                get = lambda key: cells[m[key]] if m.get(key) is not None and m[key] < len(cells) else ""
+            else:
+                get = lambda key: cells[idx[key]] if idx.get(key) is not None and idx[key] < len(cells) else ""
+
+            name = norm_ws(get("name"))
+            price_cell = get("price")
+            rate_cell = get("rate")
+            price, original = parse_price_cell(price_cell)
+            rate, extra = parse_rate_cell(rate_cell)
+            expected = _to_int(get("expected"))
+            if not name:
+                continue
+            if idx is None and price is None and rate is None:
+                continue
+            affiliate, product_url = _pick_product_link(link_set, get("url"))
+            item = {
+                "name": name,
+                "store": norm_ws(get("store")),
+                "price": price,
+                "original_price": original,
+                "commission_rate": rate,
+                "commission_extra": extra,
+                "expected_revenue": expected,
+                "status": norm_ws(get("status")),
+                "issued_at": norm_ws(get("issued_at")),
+                "affiliate_url": affiliate,
+                "product_url": product_url,
+            }
+            if with_issue_info is False and not item["issued_at"]:
+                item.pop("issued_at", None)
+            items.append(item)
+    return items
+
+
+def parse_sales_products(tables: list[dict]) -> list[dict]:
+    """판매 실적 페이지의 '판매 상품' 표를 읽는다."""
+    out: list[dict] = []
+    for table in tables or []:
+        headers, rows = _prepare_table(table)
+        if not headers:
+            continue
+        joined = " ".join(headers)
+        if "상품" not in joined:
+            continue
+        if not any(k in joined for k in ("수량", "금액", "수익", "판매")):
+            continue
+        idx_name = _header_index(headers, "상품명", "상품")
+        idx_qty = _header_index(headers, "수량", "판매 개수", "개수")
+        idx_amount = _header_index(headers, "판매 금액", "결제 금액", "금액")
+        idx_rev = _header_index(headers, "예상 수익", "수익", "수수료")
+        if idx_name is None:
+            continue
+        for row in rows:
+            cells = [str(c or "").strip() for c in (row.get("cells") or [])]
+            if idx_name >= len(cells):
+                continue
+            name = norm_ws(cells[idx_name])
+            if not name:
+                continue
+            qty = _to_int(cells[idx_qty]) if idx_qty is not None and idx_qty < len(cells) else None
+            amount = _to_int(cells[idx_amount]) if idx_amount is not None and idx_amount < len(cells) else None
+            rev = _to_int(cells[idx_rev]) if idx_rev is not None and idx_rev < len(cells) else None
+            out.append({
+                "name": name,
+                "quantity": qty,
+                "sales_amount": amount,
+                "expected_revenue": rev,
+            })
+    return out
+
+
+def parse_product_card(card: dict) -> dict:
+    """상품 찾기 검색 결과의 ProductItem 카드(JS가 긁어온 필드)를 상품 dict 로 바꾼다.
+
+    카드에는 '수수료 8%' 와 할인가·판매가만 있으므로 예상 수익은
+    '할인가 × 수수료율' 로 계산해 expected_revenue_estimated=True 로 표시한다.
+    """
+    name = norm_ws(card.get("name"))
+    store = norm_ws(card.get("store"))
+    comm_text = str(card.get("commission_text") or "")
+    rate_m = re.search(r"([\d.]+)\s*%", comm_text)
+    rate = float(rate_m.group(1)) if rate_m else None
+    extra = ""
+    add_text = str(card.get("commission_extra") or "")
+    extra_m = re.search(r"추가\s*([\d.]+)\s*%", add_text or comm_text)
+    if extra_m:
+        extra = f"추가 {extra_m.group(1)}%"
+
+    sale_text = str(card.get("sale_text") or "")
+    orig_text = str(card.get("original_text") or "")
+    price_text = str(card.get("price_text") or "")
+
+    sale_amounts = [int(x.replace(",", "")) for x in re.findall(r"([\d,]+)\s*원", sale_text or price_text)]
+    orig_amounts = [int(x.replace(",", "")) for x in re.findall(r"([\d,]+)\s*원", orig_text)]
+    if sale_amounts:
+        price = sale_amounts[-1]
+    else:
+        price = None
+    original = orig_amounts[0] if orig_amounts else None
+    if original is None and len(sale_amounts) > 1:
+        # 할인 표시(del)를 못 읽고 가격 문구에 '판매가 N원 할인가 M원' 이 같이 있을 때
+        original, price = sale_amounts[0], sale_amounts[-1]
+    disc = None
+    dm = re.search(r"([\d.]+)\s*%", sale_text)
+    if dm:
+        disc = _to_float(dm.group(1))
+
+    review_text = str(card.get("review_text") or "")
+    rating = None
+    rm = re.match(r"\s*(\d(?:\.\d+)?)", review_text)
+    if rm:
+        rating = _to_float(rm.group(1))
+    review_count = None
+    rcm = re.search(r"리뷰\s*([\d,]+)", review_text)
+    if rcm:
+        review_count = _to_int(rcm.group(1))
+
+    expected = None
+    if price is not None and rate is not None:
+        expected = int(round(price * rate / 100.0))
+
+    href = str(card.get("href") or card.get("product_url") or "")
+    return {
+        "name": name,
+        "store": store,
+        "price": price,
+        "original_price": original,
+        "discount_rate": disc,
+        "commission_rate": rate,
+        "commission_extra": extra,
+        "expected_revenue": expected,
+        "expected_revenue_estimated": expected is not None,
+        "rating": rating,
+        "review_count": review_count,
+        "status": "ON",
+        "product_url": href,
+        "affiliate_url": "",
+    }
+
+
+def dedupe_products(items: list[dict]) -> list[dict]:
+    """product_url(없으면 이름) 기준으로 중복 제거. 먼저 나온 것을 남긴다."""
+    seen = set()
+    out = []
+    for it in items or []:
+        key = (it.get("product_url") or "").strip() or (it.get("name") or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(it)
+    return out
+
+
+def is_it_product(name: str) -> bool:
+    n = str(name or "")
+    low = n.lower()
+    for kw in IT_KEYWORDS:
+        if kw.lower() in low:
+            return True
+    return False
+
+
+def build_recommendations(items: list[dict], category_clicked: str = "") -> dict:
+    """추천 상품 목록: 예상 수익 내림차순 정렬 후 IT·가전 태깅."""
+    ordered = sorted(
+        items or [],
+        key=lambda x: (x.get("expected_revenue") or 0, x.get("commission_rate") or 0),
+        reverse=True,
+    )
+    top = ordered[:20]
+    it_items = [it for it in top if is_it_product(it.get("name"))]
+    if category_clicked and not it_items:
+        # 카테고리로 이미 IT·가전만 골라낸 경우
+        it_items = list(top)
+    if not it_items:
+        # 이름으로 못 걸러도 고단가·고수익 상위를 그대로 추천 후보로 보여 준다
+        it_items = list(top[:10])
+    for it in top:
+        it["is_it"] = is_it_product(it.get("name"))
+    return {"items": top, "it_items": it_items}
+
+
+# ---------------------------------------------------------------- 브라우저 (CDP)
+
+_JS_EXTRACT_TABLES = r"""
+() => {
+  const norm = (s) => (s || '').replace(/\u00a0/g, ' ').replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  const out = [];
+  for (const t of document.querySelectorAll('table')) {
+    const headers = Array.from(t.querySelectorAll('thead th, thead td')).map(e => norm(e.innerText)).filter(Boolean);
+    let trs = Array.from(t.querySelectorAll('tbody tr'));
+    if (!trs.length) {
+      const all = Array.from(t.querySelectorAll('tr'));
+      trs = headers.length ? all.slice(1) : all;
+    }
+    const rows = [];
+    for (const tr of trs) {
+      const cells = Array.from(tr.querySelectorAll('th, td')).map(td => norm(td.innerText));
+      if (!cells.length) continue;
+      const links = Array.from(tr.querySelectorAll('a[href]')).map(a => a.href).filter(Boolean);
+      rows.push({cells, links});
+    }
+    if (rows.length) out.push({headers, rows});
+  }
+  return out;
+}
+"""
+
+_JS_EXTRACT_ROLE_ROWS = r"""
+() => {
+  const norm = (s) => (s || '').replace(/\u00a0/g, ' ').replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  const rows = [];
+  for (const r of document.querySelectorAll('[role="row"]')) {
+    const cells = Array.from(r.querySelectorAll('[role="cell"],[role="gridcell"],[role="columnheader"],[role="rowheader"]')).map(c => norm(c.innerText));
+    if (!cells.length) continue;
+    const links = Array.from(r.querySelectorAll('a[href]')).map(a => a.href).filter(Boolean);
+    rows.push({cells, links});
+  }
+  return rows;
+}
+"""
+
+_JS_EXTRACT_LEAF_ROWS = r"""
+() => {
+  const norm = (s) => (s || '').replace(/\u00a0/g, ' ').replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  const all = Array.from(document.querySelectorAll('div, li'));
+  const rows = [];
+  for (const e of all) {
+    const txt = norm(e.innerText);
+    if (!txt || txt.length > 500) continue;
+    if (!/원/.test(txt) || !/%/.test(txt)) continue;
+    const kids = Array.from(e.children);
+    if (kids.length < 4) continue;
+    const childHasRow = kids.some(k => /원/.test(k.innerText || '') && /%/.test(k.innerText || ''));
+    if (childHasRow) continue;
+    const cells = kids.map(k => norm(k.innerText));
+    const links = Array.from(e.querySelectorAll('a[href]')).map(a => a.href).filter(Boolean);
+    rows.push({cells, links});
+  }
+  return rows;
+}
+"""
+
+_JS_SPACE_LINKS = r"""
+() => {
+  const out = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    const m = (a.href || '').match(/brandconnect\.naver\.com\/(?:space\/)?(\d{10,})/);
+    if (m) out.push({space: m[1], href: a.href, text: (a.innerText || '').trim().slice(0, 80)});
+  }
+  return out;
+}
+"""
+
+# 상품 찾기 검색 결과의 ProductItem 카드 (Next.js CSS 모듈 클래스 접두사 ProductItem_ 는 고정)
+_JS_EXTRACT_PRODUCT_CARDS = r"""
+() => {
+  const norm = (s) => (s || '').replace(/\u00a0/g, ' ').replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  const out = [];
+  const cards = document.querySelectorAll('[class*="ProductItem_root"]');
+  for (const c of cards) {
+    const link = c.querySelector('a[href*="/affiliate/products/"]') || c.querySelector('a[href]');
+    const pick = (sel) => { const e = c.querySelector(sel); return e ? norm(e.innerText) : ''; };
+    const priceEl = c.querySelector('[class*="ProductItem_price_wrap"]');
+    const del = priceEl ? priceEl.querySelector('del') : null;
+    const ins = priceEl ? priceEl.querySelector('ins') : null;
+    out.push({
+      name: pick('[class*="ProductItem_title"]'),
+      store: pick('[class*="ProductItem_brand_name"]'),
+      commission_text: pick('[class*="ProductItem_commission__"]'),
+      commission_extra: pick('[class*="ProductItem_commission_add"]'),
+      price_text: priceEl ? norm(priceEl.innerText) : '',
+      original_text: del ? norm(del.innerText) : '',
+      sale_text: ins ? norm(ins.innerText) : '',
+      review_text: pick('[class*="ProductItem_review_wrap"]'),
+      href: link ? link.href : '',
+      text: norm(c.innerText)
+    });
+  }
+  if (out.length) return out;
+  // 클래스 이름이 바뀌었을 때의 대비: 상품 상세 링크가 든 li 를 카드로 본다
+  for (const a of document.querySelectorAll('a[href*="/affiliate/products/"]')) {
+    const txt = norm(a.innerText);
+    if (!txt || txt.indexOf('수수료') < 0) continue;
+    const li = a.closest('li') || a;
+    out.push({name: '', store: '', commission_text: '', commission_extra: '', price_text: '',
+              original_text: '', sale_text: '', review_text: '', href: a.href, text: norm(li.innerText)});
+  }
+  return out;
+}
+"""
+
+
+def _settle(page, seconds: float = 1.0) -> None:
+    try:
+        page.wait_for_load_state("networkidle", timeout=int(max(2.0, seconds + 3.0) * 1000))
+    except Exception:
+        pass
+    try:
+        page.wait_for_timeout(int(seconds * 1000))
+    except Exception:
+        pass
+
+
+def _body_text(page) -> str:
+    try:
+        return str(page.evaluate("() => document.body ? document.body.innerText : ''") or "")
+    except Exception:
+        return ""
+
+
+def _wait_text(page, text: str, timeout_ms: int = 10000) -> bool:
+    try:
+        page.wait_for_selector(f"text={text}", timeout=timeout_ms)
+        return True
+    except Exception:
+        return False
+
+
+def _is_login_page(page) -> bool:
+    try:
+        url = page.url or ""
+    except Exception:
+        url = ""
+    if "nid.naver.com/nidlogin" in url or "nidlogin.naver.com" in url:
+        return True
+    try:
+        title = page.title() or ""
+    except Exception:
+        title = ""
+    return "NAVER 로그인" in title
+
+
+def _click_text(page, text: str, exact: bool = True, timeout: int = 3000, nth_max: int = 5) -> bool:
+    try:
+        loc = page.get_by_text(text, exact=exact)
+        count = loc.count()
+    except Exception:
+        return False
+    for i in range(min(count, nth_max)):
+        try:
+            el = loc.nth(i)
+            if not el.is_visible():
+                continue
+            el.click(timeout=timeout)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def _extract_product_cards(page) -> list[dict]:
+    try:
+        return page.evaluate(_JS_EXTRACT_PRODUCT_CARDS) or []
+    except Exception:
+        return []
+
+
+def _parse_card_text(text: str) -> dict:
+    """클래스 선택자가 깨졌을 때 카드 전체 텍스트에서 최소한의 값을 읽는다."""
+    t = norm_ws(text)
+    comm = re.search(r"수수료\s*([\d.]+)\s*%", t)
+    sale = re.search(r"할인가\s*([\d,]+)\s*원", t)
+    orig = re.search(r"판매가\s*([\d,]+)\s*원", t)
+    amounts = re.findall(r"([\d,]+)\s*원", t)
+    price = _to_int(sale.group(1)) if sale else (_to_int(amounts[-1]) if amounts else None)
+    original = _to_int(orig.group(1)) if orig else (None if len(amounts) < 2 else _to_int(amounts[0]))
+    return {
+        "name": "",
+        "store": "",
+        "commission_text": ("수수료 " + comm.group(1) + "%") if comm else "",
+        "commission_extra": "",
+        "price_text": f"{price}원" if price is not None else "",
+        "original_text": f"{original}원" if original is not None else "",
+        "sale_text": ("할인가 " + sale.group(0)) if sale else "",
+        "review_text": "",
+        "href": "",
+        "text": t,
+    }
+
+
+def _extract_tables(page) -> list[dict]:
+    """<table> → [role=row] → 리프 div 행 순서로 시도해 표를 읽는다."""
+    try:
+        tables = page.evaluate(_JS_EXTRACT_TABLES) or []
+    except Exception:
+        tables = []
+    if tables:
+        return tables
+    try:
+        role_rows = page.evaluate(_JS_EXTRACT_ROLE_ROWS) or []
+    except Exception:
+        role_rows = []
+    if role_rows:
+        return [{"headers": [], "rows": role_rows}]
+    try:
+        leaf_rows = page.evaluate(_JS_EXTRACT_LEAF_ROWS) or []
+    except Exception:
+        leaf_rows = []
+    if leaf_rows:
+        return [{"headers": [], "rows": leaf_rows}]
+    return []
+
+
+def _detect_space(page, hint: str) -> str:
+    """현재 페이지 URL·링크에서 브랜드 커넥트 스페이스 번호(10자리 이상 숫자)를 찾는다."""
+    try:
+        url = page.url or ""
+    except Exception:
+        url = ""
+    m = re.search(r"brandconnect\.naver\.com/(?:space/)?(\d{10,})", url)
+    if m:
+        return m.group(1)
+    try:
+        links = page.evaluate(_JS_SPACE_LINKS) or []
+    except Exception:
+        links = []
+    counts: dict[str, int] = {}
+    for l in links:
+        sid = str(l.get("space") or "")
+        if sid:
+            counts[sid] = counts.get(sid, 0) + 1
+    if counts:
+        best = max(counts.items(), key=lambda kv: kv[1])[0]
+        return best
+    return hint or ""
+
+
+def _safe_goto(page, url: str, timeout: int = 30000) -> bool:
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+        return True
+    except Exception as exc:
+        log(f"페이지 이동 실패 {url}: {type(exc).__name__}", "WARN")
+        return False
+
+
+def _collect_sales(page, base: str) -> dict:
+    """판매 실적 페이지: 최근 30일 / 전체 누적 요약 + 판매 상품."""
+    result = {
+        "latest_update": "",
+        "recent_30d": {},
+        "all_time": {},
+        "sold_products": [],
+        "note": "",
+    }
+    if not _safe_goto(page, f"{base}/affiliate/sales-dashboard"):
+        result["note"] = "판매 실적 페이지를 열지 못했습니다."
+        return result
+    _settle(page, 2.0)
+    if _is_login_page(page):
+        result["note"] = "login"
+        return result
+    _wait_text(page, "실적 요약", 8000)
+
+    initial = _body_text(page)
+    result["latest_update"] = parse_latest_update(initial)
+
+    # 1) 최근 30일
+    clicked_recent = _click_text(page, "최근 30일", exact=True)
+    if clicked_recent:
+        _click_text(page, "조회하기", exact=True)
+        _settle(page, 1.5)
+    recent_text = _body_text(page)
+    result["recent_30d"] = parse_sales_summary(recent_text)
+
+    # 2) 전체 누적
+    clicked_all = _click_text(page, "전체 누적", exact=True)
+    if clicked_all:
+        _click_text(page, "조회하기", exact=True)
+        _settle(page, 1.8)
+    all_text = _body_text(page)
+    result["all_time"] = parse_sales_summary(all_text)
+    result["latest_update"] = parse_latest_update(all_text) or result["latest_update"]
+
+    tables_all = _extract_tables(page)
+    sold = parse_sales_products(tables_all)
+    if not sold and clicked_recent:
+        # 전체 누적 표가 비어 있으면 최근 30일 표라도 남겨 둔다
+        _click_text(page, "최근 30일", exact=True)
+        _click_text(page, "조회하기", exact=True)
+        _settle(page, 1.2)
+        sold = parse_sales_products(_extract_tables(page))
+    result["sold_products"] = sold
+
+    # 요약을 하나도 못 읽었으면 초기 화면 텍스트로 재시도
+    if not any(v is not None for v in result["recent_30d"].values()) and initial:
+        result["recent_30d"] = parse_sales_summary(initial)
+    if not any(v is not None for v in result["all_time"].values()):
+        result["all_time"] = dict(result["recent_30d"]) if result["recent_30d"].get("clicks") is not None else {}
+
+    if not any(v is not None for v in result["all_time"].values()) and not any(
+        v is not None for v in result["recent_30d"].values()
+    ):
+        result["note"] = "실적 숫자를 읽지 못했습니다. (페이지 구조가 바뀌었을 수 있음)"
+    return result
+
+
+def _collect_products(page, base: str, queries: list[str] | None = None) -> dict:
+    """상품 찾기(IT·가전 검색 → 고수익 상위 20개) + 발급 링크 관리(표)."""
+    from urllib.parse import quote
+
+    result = {
+        "category": "",
+        "sort": "",
+        "sort_applied": False,
+        "queries": [],
+        "items": [],
+        "it_items": [],
+        "issued_links": [],
+        "note": "",
+    }
+
+    # 1) 발급 링크 관리 — 실제 표(상품명, 스토어, 할인가/판매가, 수수료, 예상 수익, 진행 상태, 링크 발급일, URL)
+    if _safe_goto(page, f"{base}/affiliate/products-link"):
+        _settle(page, 2.0)
+        if _is_login_page(page):
+            result["note"] = "login"
+            return result
+        # '예상 수익 높은 순' 으로 정렬해 두면 상위가 고수익이 된다
+        for label in SORT_LABELS:
+            if _click_text(page, label, exact=True, timeout=2000, nth_max=2):
+                result["sort"] = label
+                result["sort_applied"] = True
+                _settle(page, 1.2)
+                break
+        issued = parse_product_items(_extract_tables(page), with_issue_info=True)
+        result["issued_links"] = issued[:20]
+
+    # 2) 상품 찾기 검색 — IT·가전 키워드로 검색 결과 카드(ProductItem)를 모은다
+    found: list[dict] = []
+    for kw in (queries or DEFAULT_IT_QUERIES):
+        url = f"{base}{SEARCH_PATH}?query={quote(kw)}&tab=product"
+        if not _safe_goto(page, url):
+            continue
+        _settle(page, 1.3)
+        if _is_login_page(page):
+            result["note"] = "login"
+            return result
+        cards = _extract_product_cards(page)
+        got = 0
+        for card in cards:
+            item = parse_product_card(card)
+            if not item.get("name"):
+                # 클래스 선택자가 깨진 경우: 카드 텍스트에서 최소한의 값만 읽어 보완
+                fb = _parse_card_text(card.get("text") or "")
+                if fb.get("commission_text"):
+                    item = parse_product_card(fb)
+                    item["product_url"] = card.get("href") or ""
+                else:
+                    continue
+            item["query"] = kw
+            found.append(item)
+            got += 1
+        if got:
+            result["queries"].append(kw)
+            log(f"  · 상품 검색 '{kw}' → {got}개")
+
+    found = dedupe_products(found)
+    top = sorted(
+        found,
+        key=lambda x: (x.get("expected_revenue") or 0, x.get("commission_rate") or 0),
+        reverse=True,
+    )[:20]
+
+    if top:
+        result["items"] = top
+        result["it_items"] = top  # 검색어 자체가 IT·가전이라 결과 전부를 추천으로 쓴다
+        result["category"] = "IT·가전 검색어: " + ", ".join(result["queries"])
+    else:
+        # 검색 결과를 못 건졌으면 발급 링크 관리 표의 고수익 상품을 대신 추천으로
+        rec = build_recommendations(issued, "")
+        result["items"] = rec["items"]
+        result["it_items"] = rec["it_items"] if rec["it_items"] else rec["items"][:10]
+        result["category"] = "발급 링크 관리"
+        if not issued:
+            result["note"] = "상품 목록을 읽지 못했습니다. (로그인 상태·페이지 구조 확인 필요)"
+    return result
+
+
+def collect_account(acct: dict, cfg: dict) -> dict:
+    """한 계정의 브랜드 커넥트 자료를 모은다."""
+    account = acct["account"]
+    out = {
+        "account": account,
+        "naver_id": acct.get("naver_id") or account,
+        "status": "error",
+        "message": "",
+        "space_id": acct.get("space_id") or "",
+        "space_url": "",
+        "fetched_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "sales": {"latest_update": "", "recent_30d": {}, "all_time": {}, "sold_products": [], "note": ""},
+        "products": {"category": "", "sort": "", "sort_applied": False, "items": [], "it_items": [], "issued_links": [], "note": ""},
+    }
+
+    cdp_url = ""
+    try:
+        import runner  # 같은 폴더의 runner.py — 계정 포트 계산 재사용
+        cdp_url = runner.account_debug_url(account, cfg)
+    except Exception:
+        port = (cfg.get("account_ports") or {}).get(account) or DEFAULT_PORTS.get(account, 9222)
+        cdp_url = f"http://127.0.0.1:{int(port)}"
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        out["status"] = "no_playwright"
+        out["message"] = "playwright 가 없습니다. python -m pip install -r requirements.txt 를 먼저 실행해 주세요."
+        return out
+
+    pw = None
+    browser = None
+    page = None
+    try:
+        pw = sync_playwright().start()
+        try:
+            browser = pw.chromium.connect_over_cdp(cdp_url, timeout=15000)
+        except Exception as exc:
+            out["status"] = "cdp_error"
+            out["message"] = (
+                f"크롬 CDP 연결 실패 ({cdp_url}). start_all.bat 으로 이 계정 크롬 창이 떠 있는지 확인하세요. "
+                f"({type(exc).__name__})"
+            )
+            return out
+        context = browser.contexts[0] if browser.contexts else browser.new_context()
+        page = context.new_page()
+        try:
+            page.set_default_timeout(10000)
+        except Exception:
+            pass
+
+        log(f"[{account}] 브랜드 커넥트 여는 중… ({cdp_url})")
+        if not _safe_goto(page, BRAND_BASE):
+            out["status"] = "error"
+            out["message"] = "brandconnect.naver.com 을 열지 못했습니다."
+            return out
+        _settle(page, 2.0)
+
+        if _is_login_page(page):
+            out["status"] = "login_required"
+            out["message"] = "네이버 로그인이 풀려 있어요. 이 계정 크롬 창에서 로그인한 뒤 다시 실행해 주세요."
+            return out
+
+        space = _detect_space(page, out["space_id"])
+        if not space:
+            # 첫 화면에 '쇼핑 커넥트' 링크가 있으면 눌러서 들어가 본다
+            if _click_text(page, "쇼핑 커넥트", exact=True, timeout=2000, nth_max=2):
+                _settle(page, 2.0)
+            if _is_login_page(page):
+                out["status"] = "login_required"
+                out["message"] = "네이버 로그인이 풀려 있어요. 이 계정 크롬 창에서 로그인한 뒤 다시 실행해 주세요."
+                return out
+            space = _detect_space(page, out["space_id"])
+        if not space:
+            out["status"] = "space_not_found"
+            out["message"] = "이 계정에서 브랜드 커넥트 스페이스를 찾지 못했습니다. (스페이스 미개설 또는 페이지 구조 변경)"
+            return out
+
+        out["space_id"] = space
+        base = f"{BRAND_BASE}/{space}"
+        out["space_url"] = f"{base}/affiliate/sales-dashboard"
+
+        sales = _collect_sales(page, base)
+        if sales.get("note") == "login":
+            out["status"] = "login_required"
+            out["message"] = "판매 실적 페이지에서 로그인이 풀려 있어요."
+            return out
+        out["sales"] = sales
+
+        q_override = cfg.get("brand_connect_queries")
+        queries = [str(q).strip() for q in q_override if str(q).strip()] if isinstance(q_override, list) and q_override else None
+        products = _collect_products(page, base, queries)
+        if products.get("note") == "login":
+            out["status"] = "login_required"
+            out["message"] = "상품 찾기 페이지에서 로그인이 풀려 있어요."
+            return out
+        out["products"] = products
+
+        out["status"] = "ok"
+        out["message"] = ""
+        notes = [n for n in (sales.get("note"), products.get("note")) if n]
+        if notes:
+            out["message"] = " · ".join(notes)
+        log(
+            f"[{account}] 완료 · space {space} · 누적 클릭 {sales['all_time'].get('clicks')} · "
+            f"주문 {sales['all_time'].get('orders')} · 예상 수익 {sales['all_time'].get('expected_revenue')}원 · "
+            f"추천 상품 {len(products['it_items'])}개"
+        )
+        return out
+    except Exception as exc:
+        out["status"] = "error"
+        out["message"] = f"조회 중 오류: {type(exc).__name__}: {exc}"
+        log(f"[{account}] 오류: {type(exc).__name__}: {exc}", "WARN")
+        return out
+    finally:
+        try:
+            if page is not None:
+                page.close()
+        except Exception:
+            pass
+        try:
+            if browser is not None:
+                browser.close()
+        except Exception:
+            pass
+        try:
+            if pw is not None:
+                pw.stop()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- 보고서 / git
+
+def load_config() -> dict:
+    cfg = {
+        "chrome_debug_url": "http://127.0.0.1:9222",
+        "account_ports": dict(DEFAULT_PORTS),
+        "git_enabled": True,
+    }
+    path = ROOT / "config.json"
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update(data)
+        except Exception as exc:
+            log(f"config.json 을 읽지 못했습니다: {exc}", "WARN")
+    return cfg
+
+
+def build_report(new_entries: list[dict], previous: dict | None = None) -> dict:
+    """새 계정 결과를 기존 보고서와 합친다 (--account 로 한 계정만 돌렸을 때 나머지 유지)."""
+    accounts: list[dict] = []
+    by_name: dict[str, dict] = {}
+    if isinstance(previous, dict):
+        for entry in previous.get("accounts") or []:
+            if isinstance(entry, dict) and entry.get("account"):
+                by_name[entry["account"]] = entry
+    for entry in new_entries:
+        by_name[entry["account"]] = entry
+
+    # 표시 순서: moonikotin → gkwlgh20 → 그 외
+    order = [a["account"] for a in ACCOUNTS]
+    for name in by_name:
+        if name not in order:
+            order.append(name)
+    for name in order:
+        if name in by_name:
+            accounts.append(by_name[name])
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "generated_at_label": now_label(),
+        "source": "naver-blog-runner/brand_connect.py",
+        "accounts": accounts,
+    }
+
+
+def _git(args: list[str], timeout: int = 120) -> tuple[int, str]:
+    import subprocess
+    try:
+        out = subprocess.run(["git", *args], cwd=str(ROOT), capture_output=True, text=True, timeout=timeout)
+        return out.returncode, ((out.stdout or "") + (out.stderr or "")).strip()
+    except FileNotFoundError:
+        return 127, "git 이 설치되어 있지 않습니다."
+    except subprocess.TimeoutExpired:
+        return 124, "git 명령이 시간 초과됐습니다."
+
+
+def git_pull_safe() -> None:
+    try:
+        import runner
+        runner.git_pull()
+    except Exception:
+        _git(["rebase", "--abort"])
+        _git(["merge", "--abort"])
+        code, text = _git(["pull", "--rebase", "--autostash"])
+        log("git pull 완료" if code == 0 else f"git pull 실패(무시하고 진행): {text[-200:]}")
+
+
+def git_commit_push(report_rel: str) -> bool:
+    """보고서만 커밋해 push. 실패(403 포함)하면 gh auth login 안내를 콘솔에 출력한다."""
+    try:
+        import runner
+        lock = runner.git_lock(wait_s=20)
+    except Exception:
+        import contextlib
+        @contextlib.contextmanager
+        def lock():
+            yield True
+
+    with lock():
+        _git(["add", report_rel])
+        code, text = _git(["commit", "-m", "chore: 브랜드 커넥트 실적·추천 상품 조회 결과 갱신"])
+        if code != 0 and "nothing to commit" in text:
+            log("보고서 변경 없음 — 커밋 생략")
+        elif code != 0:
+            log(f"git commit 실패: {text.splitlines()[-1] if text else code}", "WARN")
+            return False
+        code, text = _git(["push"])
+        if code == 0:
+            log("✅ git push 완료 — reports/brand_connect.json")
+            return True
+        tail = text.splitlines()[-1] if text else str(code)
+        log(f"❌ git push 실패: {tail}", "WARN")
+        print("")
+        low = text.lower()
+        if "rejected" in low or "non-fast-forward" in low or "fetch first" in low:
+            print("  원격에 새 커밋이 있어 push가 거부됐습니다. sync_brand_connect.bat 을 한 번 더 실행하세요.")
+            print("  (실행할 때마다 git pull 을 먼저 하도록 되어 있습니다.)")
+        else:
+            print("  GitHub 인증이 필요해 보입니다. 노트북 터미널에서 한 번 실행하세요:")
+            print("      gh auth login")
+            print("      gh auth setup-git")
+            print("  (그 뒤 sync_brand_connect.bat 을 다시 실행하면 결과가 그대로 올라갑니다.)")
+        return False
+
+
+# ---------------------------------------------------------------- main
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="네이버 브랜드 커넥트 실적·추천 상품 조회 (노트북 크롬 CDP)")
+    ap.add_argument("--account", action="append", default=[], help="이 계정만 조회 (moonikotin / gkwlgh20). 여러 번 가능")
+    ap.add_argument("--no-git", action="store_true", help="git pull·commit·push 없이 JSON 저장만")
+    ap.add_argument("--out", default=str(REPORT_PATH), help="보고서 JSON 경로")
+    ap.add_argument("--headed", action="store_true", help="(안내용) 브라우저는 크롬 창에 새 탭으로 열립니다")
+    return ap.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    cfg = load_config()
+    use_git = not args.no_git and bool(cfg.get("git_enabled", True))
+
+    wanted = [a.strip() for a in (args.account or []) if a.strip()]
+    if wanted:
+        targets = [a for a in ACCOUNTS if a["account"] in wanted]
+        unknown = [w for w in wanted if w not in [a["account"] for a in ACCOUNTS]]
+        if unknown:
+            log(f"알 수 없는 계정: {', '.join(unknown)} (가능: {', '.join(a['account'] for a in ACCOUNTS)})", "WARN")
+        if not targets:
+            return 2
+    else:
+        targets = list(ACCOUNTS)
+
+    if use_git:
+        git_pull_safe()
+
+    results = []
+    for acct in targets:
+        results.append(collect_account(acct, cfg))
+
+    out_path = Path(args.out)
+    if not out_path.is_absolute():
+        out_path = ROOT / out_path
+    previous = None
+    if wanted and out_path.exists():
+        try:
+            previous = json.loads(out_path.read_text(encoding="utf-8"))
+        except Exception:
+            previous = None
+
+    report = build_report(results, previous if wanted else None)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + ".tmp")
+    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(out_path)
+    log(f"보고서 저장: {out_path}")
+
+    print("")
+    print("=" * 60)
+    print(" 브랜드 커넥트 조회 요약")
+    print("=" * 60)
+    for r in report["accounts"]:
+        if r.get("status") == "ok":
+            at = (r.get("sales") or {}).get("all_time") or {}
+            rc = (r.get("sales") or {}).get("recent_30d") or {}
+            print(
+                f" [{r['account']}] space {r.get('space_id')} · 최신 {((r.get('sales') or {}).get('latest_update') or '-')}"
+            )
+            print(
+                f"    전체 누적: 클릭 {at.get('clicks')} · 주문 {at.get('orders')} · 판매 {at.get('sold_count')}개 · "
+                f"판매금액 {at.get('sales_amount')}원 · 예상 수익 {at.get('expected_revenue')}원"
+            )
+            print(
+                f"    최근 30일: 클릭 {rc.get('clicks')} · 주문 {rc.get('orders')} · "
+                f"예상 수익 {rc.get('expected_revenue')}원"
+            )
+            print(f"    추천 상품 {len((r.get('products') or {}).get('it_items') or [])}개")
+        else:
+            print(f" [{r['account']}] {r.get('status')} — {r.get('message')}")
+    print("=" * 60)
+
+    if use_git:
+        try:
+            rel = out_path.relative_to(ROOT).as_posix()
+        except ValueError:
+            rel = str(out_path)
+        git_commit_push(rel)
+
+    return 0 if any(r.get("status") == "ok" for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

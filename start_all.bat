@@ -15,6 +15,9 @@ echo   Keep the two minimized runner windows and both Chrome
 echo   windows open. Close them only when you want to stop.
 echo   Queue status: Pickle app - Pickle Control Board - Blog tab.
 echo.
+echo   Brand Connect sales + IT deals : double-click sync_brand_connect.bat
+echo   (uses the same two Chromes, 9222 / 9224; results in the Brand Connect tab)
+echo.
 
 echo [1/4] Starting Chrome for moonikotin...
 call "%~dp0start_chrome_moonikotin.bat"

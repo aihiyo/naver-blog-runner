@@ -93,6 +93,22 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 
 > 기존 `run.bat`은 계정 구분 없이 `jobs/pending/` 전체를 처리합니다. 계정 2개를 같이 돌릴 때는 `run.bat` 대신 위 `run_*.bat` 두 개를 쓰세요.
 
+### ⑥ 브랜드 커넥트 실적·추천 상품 조회 — `sync_brand_connect.bat`
+
+평소처럼 `start_all.bat`으로 크롬 두 창(9222 `moonikotin` · 9224 `gkwlgh20`)이 떠 있는 상태에서
+**`sync_brand_connect.bat`을 한 번 더블클릭**하면, 이미 로그인된 그 크롬에 붙어 브랜드 커넥트를 읽어 옵니다.
+
+- `brand_connect.py`가 계정별로 스페이스를 자동으로 찾고(알려진 `moonikotin` 스페이스 `1018265485397984` 우선),
+  1. **판매 실적** — 최근 업데이트 날짜, 최근 30일 / 전체 누적의 클릭 수 · 주문 건수 · 전환율 · 판매 개수 · 판매 금액 · 예상 수익, 판매 상품 내역
+  2. **상품 찾기** — IT·가전 검색어(기본: 노트북·모니터·TV·공기청정기·로봇청소기·가습기·냉장고·세탁기, `config.json`의 `brand_connect_queries`로 변경 가능)로 검색한 상품 카드 중 예상 수익(할인가×수수료율)이 큰 순서로 상위 20개. 상품명 · 스토어 · 할인가/판매가 · 할인율 · 수수료율 · 예상 수익 · 평점·리뷰 · 상품 URL
+  3. **발급 링크 관리** — 최근 발급한 링크 20개(상품명 · 스토어 · 할인가/판매가 · 수수료율 · 예상 수익 · 진행 상태 · 링크 발급일 · URL, 가능하면 '예상 수익 높은 순' 정렬)
+- 결과는 `reports/brand_connect.json`에 저장하고 `git commit`·`git push`까지 시도합니다.
+  push가 실패(403 등)하면 콘솔에 `gh auth login` 안내가 나옵니다. 노트북에서 한 번 `gh auth login` → `gh auth setup-git` 후 다시 실행하세요.
+- 폰에서는 **피클 앱 → 📌 피클 컨트롤 보드 → 🛍️ 브랜드 커넥트 탭**에서 계정별 실적과 IT·가전 추천 상품을 그대로 봅니다.
+- 로그인이 풀려 `login_required`가 나오면, 그 계정 크롬 창에서 네이버에 다시 로그인한 뒤 `sync_brand_connect.bat`을 다시 실행하세요.
+- 옵션: `python brand_connect.py --account moonikotin`(한 계정만) · `--no-git`(커밋·푸시 없이 저장만)
+- 파서 점검: `python test_brand_connect.py`(브라우저 없이 66항목)
+
 ---
 
 ## 작업 JSON
