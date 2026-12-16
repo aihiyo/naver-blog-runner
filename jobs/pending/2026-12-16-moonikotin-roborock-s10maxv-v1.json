@@ -13,6 +13,12 @@
     "#홀리데이세일",
     "#쇼핑커넥트"
   ],
+  "affiliate_product": {
+    "query": "로보락 S10 MaxV Ultra",
+    "product_url": "https://brand.naver.com/roborock/products/13069025259",
+    "product_name": "로보락 S10 MaxV Ultra",
+    "placeholder": "[여기에 쇼핑커넥트 상품 링크 삽입]"
+  },
   "body": [
     {
       "type": "p",

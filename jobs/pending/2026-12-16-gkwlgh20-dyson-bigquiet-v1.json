@@ -13,6 +13,13 @@
     "#홀리데이세일",
     "#쇼핑커넥트"
   ],
+  "affiliate_product": {
+    "query": "다이슨 빅 콰이엇 공기청정기",
+    "product_url": "https://brand.naver.com/dyson/products/8643456432",
+    "product_name": "다이슨 빅+콰이엇",
+    "placeholder": "[여기에 쇼핑커넥트 상품 링크 삽입]"
+  },
+  "affiliate_account": "moonikotin",
   "body": [
     {
       "type": "p",

@@ -107,7 +107,7 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 - 폰에서는 **피클 앱 → 📌 피클 컨트롤 보드 → 🛍️ 브랜드 커넥트 탭**에서 계정별 실적과 IT·가전 추천 상품을 그대로 봅니다.
 - 로그인이 풀려 `login_required`가 나오면, 그 계정 크롬 창에서 네이버에 다시 로그인한 뒤 `sync_brand_connect.bat`을 다시 실행하세요.
 - 옵션: `python brand_connect.py --account moonikotin`(한 계정만) · `--no-git`(커밋·푸시 없이 저장만)
-- 파서 점검: `python test_brand_connect.py`(브라우저 없이 66항목)
+- 파서 점검: `python test_brand_connect.py`(브라우저 없이 104항목)
 
 ---
 
@@ -144,8 +144,26 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 | `tags` | `#` 포함해도 되고 빼도 됩니다. **발행 모드에서만 자동 입력**되고, 임시저장이면 `jobs/results/{id}.tags.txt`에 따로 남습니다. |
 | `body` | 위 블록들의 배열. 문자열만 넣어도 문단으로 처리됩니다. |
 | `notes` | 사람이 읽는 메모. 러너는 무시합니다. |
+| `affiliate_product` | 쇼핑커넥트(브랜드 커넥트) 제휴 링크를 자동 발급해 본문 자리 문구에 넣습니다. 아래 참고 |
+| `affiliate_account` | 링크를 발급할 계정 (기본: 글 계정 → 브랜드 커넥트 미가입이면 `moonikotin` 으로 자동 폴백) |
 
 `jobs/example-job.json`에 실제 예시가 있습니다.
+
+### 쇼핑커넥트 제휴 링크 자동 삽입
+
+원고 JSON 에 `affiliate_product` 를 넣고 본문에 `[여기에 쇼핑커넥트 상품 링크 삽입]` 문구를 두면, 임시저장/발행 직전에 브랜드 커넥트에서 `naver.me/...` 링크를 발급받아 그 자리를 링크 블록(`{"type": "link", "url": "..."}`, URL 단독 줄)으로 바꿔 넣습니다.
+
+| 필드 | 설명 |
+| --- | --- |
+| `affiliate_product.query` | 상품 찾기 검색어 |
+| `affiliate_product.product_url` | 원본 브랜드스토어 URL 또는 상품번호 |
+| `affiliate_product.product_name` | 상품명 (검색 결과 카드 매칭용) |
+| `affiliate_product.placeholder` | 자리 문구 (기본값 `[여기에 쇼핑커넥트 상품 링크 삽입]`) |
+| `affiliate_account` | 링크를 발급할 계정. 브랜드 커넥트 가입 계정은 `moonikotin`(포트 9222, 스페이스 `1018265485397984`) 하나뿐이라 `gkwlgh20` 글은 자동으로 `moonikotin` 크롬 CDP 로 발급합니다. |
+
+발급 순서: 먼저 발급 링크 관리(`/{space}/affiliate/products-link`)에서 같은 상품의 기존 링크를 찾고, 없으면 상품 찾기(`/{space}/affiliate/products/search?query=...&tab=product`)에서 같은 상품 카드의 "링크 발급" 버튼을 누릅니다.
+
+발급에 실패(로그인 만료·상품 검색 실패 등)해도 크래시하지 않고 자리 문구를 `[여기에 쇼핑커넥트 상품 링크 삽입 (자동 발급 실패 - 수동 삽입 필요)]` 로 남긴 채 임시저장을 그대로 진행합니다. 결과 JSON 의 `affiliate` 에 발급 결과가, `warnings` 에 실패 사유가 남습니다.
 
 ### 표(table) 블록
 
@@ -189,7 +207,7 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 `--no-git`으로 git 없이 폴더만으로 시험할 수 있습니다.
 `--only 2026-12-13-moonikotin-boiler-away-mode` 처럼 한 건만 골라 돌릴 수도 있습니다.
 
-브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(55항목).
+브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(82항목).
 표 블록(칸 입력·행 추가·탈출 확인)은 브라우저 없이 흉내 낸 점검을 따로 돌립니다: `python test_table_logic.py`(13항목).
 
 ---

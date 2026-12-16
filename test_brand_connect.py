@@ -218,5 +218,175 @@ check("moonikotin 유지", rep["accounts"][0]["space_id"] == "1018265485397984")
 check("gkwlgh20 새 결과", rep["accounts"][1]["space_id"] == "1111111111111111")
 check("schema·시각 포함", rep["schema"] == 1 and bool(rep["generated_at"]))
 
+print("제휴 링크 발급: 상품 번호·매칭")
+check("상품 URL 에서 상품번호", bc.product_ids_from_url("https://brand.naver.com/roborock/products/13069025259") == ["13069025259"])
+check("브랜드커넥트 URL 상품번호", bc.product_ids_from_url("https://brandconnect.naver.com/1018265485397984/affiliate/products/881650733796001") == ["881650733796001"])
+check("문자열 spec → query", bc.normalize_affiliate_spec("로보락")["query"] == "로보락")
+spec_r = bc.normalize_affiliate_spec({
+    "query": "로보락 S10 MaxV Ultra",
+    "product_url": "https://brand.naver.com/roborock/products/13069025259",
+    "product_name": "로보락 S10 MaxV Ultra",
+})
+check("spec: placeholder 기본값", spec_r["placeholder"] == bc.AFFILIATE_PLACEHOLDER)
+check("spec: product_ids", spec_r["product_ids"] == ["13069025259"], spec_r)
+check("spec: tokens", "로보락" in spec_r["tokens"] and "Ultra" in spec_r["tokens"], spec_r)
+check("빈 spec → 빈 dict", bc.normalize_affiliate_spec({}) == {})
+
+card_ultra = {"name": "로보락 S10 MaxV Ultra 로봇청소기 화이트", "href": "https://brandconnect.naver.com/1018265485397984/affiliate/products/111"}
+card_maxv = {"name": "로보락 S10 MaxV 로봇청소기", "href": "https://brandconnect.naver.com/1018265485397984/affiliate/products/222"}
+card_other = {"name": "삼성 갤럭시북5 노트북", "href": "https://brandconnect.naver.com/1018265485397984/affiliate/products/333"}
+check("Ultra 카드 점수 높음", bc.match_score({"name": card_ultra["name"], "product_url": card_ultra["href"]}, spec_r) >= bc.CARD_MATCH_THRESHOLD)
+check("MaxV(Ultra 없음) 카드 → 다른 상품(0)", bc.match_score({"name": card_maxv["name"], "product_url": card_maxv["href"]}, spec_r) == 0)
+check("전혀 다른 카드 → 0", bc.match_score({"name": card_other["name"], "product_url": card_other["href"]}, spec_r) == 0)
+picked = bc.pick_search_card([card_other, card_maxv, card_ultra], spec_r)
+check("검색 카드 중 Ultra 선택", picked is card_ultra, picked)
+
+spec_d = bc.normalize_affiliate_spec({
+    "query": "다이슨 빅 콰이엇 공기청정기",
+    "product_name": "다이슨 빅+콰이엇",
+    "product_url": "https://brand.naver.com/dyson/products/8643456432",
+})
+card_d = {"name": "다이슨 빅+콰이엇 포름알데히드 공기청정기 블루/골드", "href": "https://brandconnect.naver.com/1018265485397984/affiliate/products/444"}
+check("다이슨 카드 매칭", bc.pick_search_card([card_d], spec_d) is card_d, spec_d)
+issued_rows = [
+    {"name": "다이슨 빅+콰이엇 포름알데히드 공기청정기 블루/골드", "affiliate_url": "https://naver.me/AbCd1234", "product_url": "https://brandconnect.naver.com/1/affiliate/products/444"},
+    {"name": "비트 캡슐세제", "affiliate_url": "https://naver.me/zzzz", "product_url": "https://brandconnect.naver.com/1/affiliate/products/555"},
+]
+hit = bc.match_existing_link(issued_rows, spec_d)
+check("기존 발급 링크 매칭", hit is issued_rows[0], hit)
+check("다른 상품만 있으면 None", bc.match_existing_link([issued_rows[1]], spec_d) is None)
+check("naver.me 추출", bc.extract_naver_me("복사 https://naver.me/XyZ_123-abc 끝") == "https://naver.me/XyZ_123-abc")
+
+print("스페이스 번호 추출 (주소·스크립트·본문)")
+check("주소에서 스페이스", bc.space_id_from_url("https://brandconnect.naver.com/1018265485397984/affiliate/sales-dashboard") == "1018265485397984")
+check("쿼리에서 스페이스", bc.space_id_from_url("https://brandconnect.naver.com/?spaceId=1022952153797856") == "1022952153797856")
+check("스크립트 spaceId 추출", bc.space_ids_from_text('{"spaceId":"1018265485397984","name":"x"}') == ["1018265485397984"])
+check("본문 표기 추출", bc.space_ids_from_text("스페이스 번호 : 1018265485397984") == ["1018265485397984"])
+check("숫자 아닌 건 무시", bc.space_ids_from_text('"spaceId":"abc"') == [])
+
+print("제휴 계정 폴백 (gkwlgh20 → moonikotin)")
+check("moonikotin 은 그대로", bc.resolve_affiliate_account("moonikotin") == "moonikotin")
+check("gkwlgh20 은 moonikotin 으로", bc.resolve_affiliate_account("gkwlgh20") == "moonikotin")
+check("빈 계정도 moonikotin", bc.resolve_affiliate_account("") == "moonikotin")
+check("기본 조회 계정은 moonikotin", bc.DEFAULT_ACCOUNT == "moonikotin" and "moonikotin" in bc.BRAND_CONNECT_ACCOUNTS and "gkwlgh20" not in bc.BRAND_CONNECT_ACCOUNTS)
+check("moonikotin space_id", any(a["account"] == "moonikotin" and a["space_id"] == "1018265485397984" for a in bc.ACCOUNTS))
+
+print("스페이스 감지 (_detect_space 보강)")
+
+
+class _FakePage:
+    def __init__(self, url="", links=None, hints=None, title=""):
+        self.url = url
+        self._links = links or []
+        self._hints = hints or {}
+        self._title = title
+        self.context = None
+
+    def evaluate(self, js, *args):
+        if js == bc._JS_SPACE_LINKS:
+            return self._links
+        if js == bc._JS_SPACE_HINTS:
+            return self._hints
+        if js == bc._JS_PAGE_LINKS:
+            return [{"text": "쇼핑 커넥트", "href": "https://brandconnect.naver.com/1018265485397984/affiliate"}]
+        if isinstance(js, str) and "document.body" in js:
+            return ""
+        return None
+
+    def title(self):
+        return self._title
+
+
+check("URL 에 있으면 바로", bc._detect_space(_FakePage("https://brandconnect.naver.com/1018265485397984/affiliate/sales-dashboard")) == "1018265485397984")
+check("스크립트 안 spaceId 에서", bc._detect_space(_FakePage(
+    "https://brandconnect.naver.com/",
+    hints={"url": "https://brandconnect.naver.com/", "linked": [], "scripts": ["1018265485397984"], "body": ""},
+)) == "1018265485397984")
+check("본문 표기에서", bc._detect_space(_FakePage(
+    "https://brandconnect.naver.com/",
+    hints={"url": "", "linked": [], "scripts": [], "body": "내 스페이스 번호: 1022952153797856"},
+)) == "1022952153797856")
+check("hint 마지막 폴백", bc._detect_space(_FakePage("https://brandconnect.naver.com/"), "1018265485397984") == "1018265485397984")
+_fp = _FakePage("https://brandconnect.naver.com/", title="브랜드 커넥트")
+_diag = bc._space_diagnostics(_fp)
+check("진단 정보에 URL·제목·주요 링크", _diag["url"].endswith("brandconnect.naver.com/") and _diag["title"] == "브랜드 커넥트" and len(_diag["links"]) >= 1, _diag)
+_logged = bc._log_space_not_found("gkwlgh20", _fp)
+check("_log_space_not_found 예외 없이 진단 반환", isinstance(_logged, dict) and "links" in _logged)
+
+print("git_commit_push 의 git lock 컨텍스트 (with lock TypeError 회귀)")
+import tempfile  # noqa: E402
+import importlib  # noqa: E402
+
+runner_mod = importlib.import_module("runner")
+calls = []
+
+
+def _fake_git_ok(args, timeout=120):
+    calls.append(list(args))
+    if args and args[0] == "commit":
+        return 0, "[main abc123] chore"
+    return 0, ""
+
+
+orig_git = bc._git
+orig_lock = runner_mod.GIT_LOCK
+with tempfile.TemporaryDirectory() as td:
+    runner_mod.GIT_LOCK = Path(td) / ".runner_git.lock"
+    bc._git = _fake_git_ok
+    try:
+        ok_push = bc.git_commit_push("reports/brand_connect.json")
+        exc_text = ""
+    except Exception as exc:  # noqa: BLE001
+        ok_push = None
+        exc_text = f"{type(exc).__name__}: {exc}"
+    check("git_commit_push 예외 없이 성공", ok_push is True, exc_text or calls)
+    check("add·commit·push 호출", [c[0] for c in calls] == ["add", "commit", "push"], calls)
+    check("lock 파일 정리", not runner_mod.GIT_LOCK.exists())
+
+    calls.clear()
+
+    def _fake_git_fail(args, timeout=120):
+        calls.append(list(args))
+        if args and args[0] == "commit":
+            return 0, "[main abc] chore"
+        if args and args[0] == "push":
+            return 1, "fatal: 403"
+        return 0, ""
+
+    bc._git = _fake_git_fail
+    ok_fail = bc.git_commit_push("reports/brand_connect.json")
+    check("push 실패 시 False 반환", ok_fail is False, calls)
+    check("실패해도 lock 파일 정리", not runner_mod.GIT_LOCK.exists())
+    bc._git = orig_git
+    runner_mod.GIT_LOCK = orig_lock
+
+print("기본 조회 대상 (moonikotin 중심, gkwlgh20 은 --account 명시 시만)")
+_seen = []
+_orig_collect = bc.collect_account
+_orig_pull = bc.git_pull_safe
+_orig_commit = bc.git_commit_push
+
+
+def _fake_collect(acct, cfg):
+    _seen.append(acct["account"])
+    return {"account": acct["account"], "status": "ok", "space_id": "1018265485397984", "sales": {}, "products": {}}
+
+
+bc.collect_account = _fake_collect
+bc.git_pull_safe = lambda: None
+bc.git_commit_push = lambda rel: True
+try:
+    with tempfile.TemporaryDirectory() as td:
+        rc = bc.main(["--no-git", "--out", str(Path(td) / "rep.json")])
+    check("기본 main 은 moonikotin 만 조회", _seen == ["moonikotin"], _seen)
+    _seen.clear()
+    with tempfile.TemporaryDirectory() as td:
+        rc2 = bc.main(["--no-git", "--account", "gkwlgh20", "--out", str(Path(td) / "rep.json")])
+    check("--account gkwlgh20 명시 시 조회 시도", _seen == ["gkwlgh20"], _seen)
+finally:
+    bc.collect_account = _orig_collect
+    bc.git_pull_safe = _orig_pull
+    bc.git_commit_push = _orig_commit
+
 print(f"\n통과 {ok} / 실패 {fail}")
 sys.exit(1 if fail else 0)

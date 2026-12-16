@@ -61,6 +61,12 @@ GIT_LOCK_WAIT_SECONDS = 150    # 잠금을 기다리는 최대 시간 (넘으면
 
 LOG_TAG = ""                   # --account 로 실행하면 로그 줄 앞에 계정 이름을 붙인다
 
+# 본문에서 쇼핑커넥트 제휴 링크가 들어갈 자리를 표시하는 문구 (brand_connect.py 와 같은 값)
+AFFILIATE_PLACEHOLDER = "[여기에 쇼핑커넥트 상품 링크 삽입]"
+AFFILIATE_PLACEHOLDER_FAILED = "[여기에 쇼핑커넥트 상품 링크 삽입 (자동 발급 실패 - 수동 삽입 필요)]"
+# 본문에 적힌 자리 문구를 찾는다. 뒤에 '(…실패…)' 가 붙은 형태도 같은 자리로 본다.
+AFFILIATE_PLACEHOLDER_RE = re.compile(r"\[여기에\s*쇼핑커넥트\s*상품\s*링크\s*삽입[^\]]*\]")
+
 DEFAULT_CONFIG = {
     "chrome_debug_url": "http://127.0.0.1:9222",
     "profile_dir": "",              # 크롬을 직접 띄울 때만 사용 (비워두면 자동)
@@ -336,6 +342,9 @@ def normalize_blocks(job: dict) -> list[dict]:
         elif t in ("image", "img", "photo"):
             files = raw.get("files") or ([raw["file"]] if raw.get("file") else [])
             blocks.append({"type": "image", "files": [str(f) for f in files]})
+        elif t in ("link", "url", "affiliate"):
+            # 링크(카드) 한 줄. 보통은 제휴 링크 자동 삽입이 만들어 준다.
+            blocks.append({"type": "link", "url": str(raw.get("url") or raw.get("text") or "")})
         else:
             blocks.append({"type": "p", "text": str(raw.get("text", ""))})
     return blocks
@@ -350,6 +359,212 @@ def resolve_asset(rel: str) -> Path:
         if cand.exists():
             return cand
     return JOBS / rel
+
+
+# ---------------------------------------------------------------- 쇼핑커넥트 제휴 링크 자동 삽입
+
+def block_texts(block: dict) -> list[str]:
+    """블록 하나에 들어 있는 모든 글자 조각(문단·목록 항목·표 칸)."""
+    t = (block or {}).get("type")
+    if t in ("p", "h", "quote"):
+        return [str(block.get("text") or "")]
+    if t == "link":
+        return [str(block.get("url") or block.get("text") or "")]
+    if t == "list":
+        return [str(x) for x in (block.get("items") or [])]
+    if t == "table":
+        return [str(c) for row in (block.get("rows") or []) for c in row]
+    return []
+
+
+def _affiliate_placeholder_re(placeholder: str = ""):
+    pat = AFFILIATE_PLACEHOLDER_RE.pattern
+    ph = (placeholder or "").strip()
+    if ph and ph != AFFILIATE_PLACEHOLDER:
+        pat = re.escape(ph) + "|" + pat
+    return re.compile(pat)
+
+
+def find_affiliate_placeholders(blocks: list[dict], placeholder: str = "") -> list[int]:
+    """본문 블록 중 제휴 링크 자리 문구가 들어 있는 블록 번호."""
+    rx = _affiliate_placeholder_re(placeholder)
+    out: list[int] = []
+    for i, block in enumerate(blocks or []):
+        if any(rx.search(text) for text in block_texts(block)):
+            out.append(i)
+    return out
+
+
+def substitute_affiliate_placeholder(
+    blocks: list[dict], url: str = "", failed: bool = False, placeholder: str = ""
+) -> tuple[list[dict], int]:
+    """본문의 자리 문구를 발급받은 링크로 바꾼다. (새 본문, 바꿔 넣은 개수)
+
+    - 블록 전체가 자리 문구 하나뿐인 인용구·문단은 링크 블록으로 바꿔 준다.
+      (스마트에디터에서는 URL 단독 줄이 링크 카드가 되므로 인용구 안에 넣지 않는다)
+    - 문장 사이에 섞여 있으면 그 자리에 URL 문자열만 끼워 넣는다.
+    - failed=True 면 문구를 '(자동 발급 실패 - 수동 삽입 필요)' 형태로 남긴다.
+    """
+    rx = _affiliate_placeholder_re(placeholder)
+    fill = AFFILIATE_PLACEHOLDER_FAILED if failed else (url or "")
+    out: list[dict] = []
+    replaced = 0
+    for raw in blocks or []:
+        block = dict(raw)
+        t = block.get("type")
+        if t in ("p", "h", "quote"):
+            text = str(block.get("text") or "")
+            hits = rx.findall(text)
+            if hits:
+                replaced += len(hits)
+                if not failed and url and not rx.sub("", text).strip():
+                    out.append({"type": "link", "url": url})
+                    continue
+                block["text"] = rx.sub(fill, text)
+        elif t == "link":
+            value = str(block.get("url") or block.get("text") or "")
+            hits = rx.findall(value)
+            if hits:
+                replaced += len(hits)
+                block.pop("text", None)
+                block["url"] = "" if failed else url
+        elif t == "list":
+            items = []
+            for item in block.get("items") or []:
+                s = str(item)
+                hits = rx.findall(s)
+                if hits:
+                    replaced += len(hits)
+                    s = rx.sub(fill, s)
+                items.append(s)
+            block["items"] = items
+        elif t == "table":
+            rows = []
+            for row in block.get("rows") or []:
+                cells = []
+                for cell in row:
+                    s = str(cell)
+                    hits = rx.findall(s)
+                    if hits:
+                        replaced += len(hits)
+                        s = rx.sub(fill, s)
+                    cells.append(s)
+                rows.append(cells)
+            block["rows"] = rows
+        out.append(block)
+    return out, replaced
+
+
+def affiliate_spec(job: dict) -> dict:
+    """작업 JSON 의 affiliate_product 를 표준형으로. brand_connect 를 못 쓰면 직접 읽는다."""
+    raw = (job or {}).get("affiliate_product")
+    if not raw:
+        return {}
+    try:
+        import brand_connect
+
+        return brand_connect.normalize_affiliate_spec(raw)
+    except Exception as exc:
+        log(f"brand_connect 를 불러오지 못했습니다: {type(exc).__name__}: {exc}", "WARN")
+        if isinstance(raw, str):
+            return {
+                "query": raw.strip(),
+                "product_name": "",
+                "product_url": "",
+                "product_ids": [],
+                "tokens": [],
+                "placeholder": AFFILIATE_PLACEHOLDER,
+            }
+        if isinstance(raw, dict):
+            return {
+                "query": str(raw.get("query") or ""),
+                "product_name": str(raw.get("product_name") or ""),
+                "product_url": str(raw.get("product_url") or ""),
+                "product_ids": [],
+                "tokens": [],
+                "placeholder": str(raw.get("placeholder") or AFFILIATE_PLACEHOLDER),
+            }
+        return {}
+
+
+def resolve_affiliate_target(job: dict) -> tuple[str, str]:
+    """링크 발급에 쓸 (발급 계정, 글 계정).
+
+    - 작업 JSON 에 affiliate_account 가 있으면 그 계정을 우선 시도한다.
+    - 그 계정이 브랜드 커넥트 미가입(예: gkwlgh20)이면 moonikotin(포트 9222,
+      스페이스 1018265485397984)으로 폴백한다.
+    """
+    post_account = job_account(job)
+    wanted = str(job.get("affiliate_account") or "").strip() or post_account
+    try:
+        import brand_connect
+
+        return brand_connect.resolve_affiliate_account(wanted), post_account
+    except Exception:
+        pass
+    known = {"moonikotin", "gkwlgh0513"}
+    if wanted not in known:
+        return "moonikotin", post_account
+    return wanted, post_account
+
+
+def prepare_affiliate_link(job: dict, blocks: list[dict], cfg: dict | None = None, writer=None) -> tuple[list[dict], dict]:
+    """본문의 제휴 링크 자리를 실제 naver.me 링크로 채운다. (새 본문, 결과 정보)
+
+    발급에 실패해도 예외를 던지지 않는다. 자리 문구만 '(자동 발급 실패 - 수동 삽입 필요)' 로
+    바꿔 두고 로그를 남긴 뒤, 임시저장은 그대로 진행한다.
+    """
+    job = job or {}
+    blocks = list(blocks or [])
+    info = {"status": "skipped", "url": "", "source": "", "message": "", "replaced": 0}
+    spec = affiliate_spec(job)
+    placeholder = (spec or {}).get("placeholder") or AFFILIATE_PLACEHOLDER
+    hits = find_affiliate_placeholders(blocks, placeholder)
+    if not spec:
+        if hits:
+            log("본문에 쇼핑커넥트 링크 자리 문구가 있지만 affiliate_product 설정이 없어 건너뜁니다.", "WARN")
+            info["message"] = "affiliate_product 설정이 없습니다."
+        return blocks, info
+    if not hits:
+        log("affiliate_product 는 있지만 본문에 자리 문구가 없어 링크를 넣지 않습니다.", "WARN")
+        info["status"] = "no_placeholder"
+        info["message"] = "본문에 쇼핑커넥트 링크 자리 문구가 없습니다."
+        return blocks, info
+
+    aff_account, post_account = resolve_affiliate_target(job)
+    info["account"] = aff_account
+    if aff_account != post_account:
+        log(f"[{post_account}] 글 제휴 링크는 브랜드 커넥트 가입 계정 '{aff_account}' 크롬(CDP)으로 발급합니다.")
+    # 글 계정과 발급 계정이 같은 크롬이면 그 브라우저의 새 탭을 쓰고, 다르면 그 계정 크롬 CDP 로 직접 붙는다
+    page = getattr(writer, "page", None) if aff_account == post_account else None
+    # 러너가 이미 쓰는 Playwright 인스턴스를 넘긴다 (같은 스레드에서 새로 start() 하면 asyncio 오류)
+    pw = getattr(writer, "pw", None) if aff_account != post_account else None
+    try:
+        import brand_connect
+
+        result = brand_connect.issue_affiliate_link(aff_account, spec, cfg, page=page, log_fn=log, pw=pw) or {}
+    except Exception as exc:
+        result = {"status": "failed", "url": "", "message": f"{type(exc).__name__}: {exc}"}
+        log(f"[{post_account}] 쇼핑커넥트 링크 발급 중 오류: {type(exc).__name__}: {exc}", "WARN")
+
+    url = str(result.get("url") or "")
+    if result.get("status") == "ok" and url:
+        new_blocks, n = substitute_affiliate_placeholder(blocks, url=url, placeholder=placeholder)
+        info.update(
+            status="ok",
+            url=url,
+            source=result.get("source", ""),
+            message=result.get("message", ""),
+            replaced=n,
+        )
+        log(f"쇼핑커넥트 링크를 본문 {n}곳에 넣었습니다: {url}")
+        return new_blocks, info
+
+    new_blocks, n = substitute_affiliate_placeholder(blocks, failed=True, placeholder=placeholder)
+    msg = result.get("message") or "쇼핑커넥트 링크 자동 발급 실패"
+    info.update(status=result.get("status") or "failed", url="", source="", message=msg, replaced=n)
+    log(f"쇼핑커넥트 링크 자동 발급 실패 — 자리 문구만 남기고 임시저장을 진행합니다: {msg}", "WARN")
+    return new_blocks, info
 
 
 # ---------------------------------------------------------------- 브라우저
@@ -1497,6 +1712,33 @@ class NaverWriter:
                     self.page.keyboard.insert_text(f"{li}) {item}")
                     self.page.keyboard.press("Enter")
                 self.page.keyboard.press("Enter")
+            elif t == "link":
+                # 쇼핑커넥트 제휴 링크: URL 단독 줄을 입력하고 Enter — 스마트에디터가 링크(카드)로 바꿔 준다
+                url = str(block.get("url") or block.get("text") or "").strip()
+                if not url:
+                    warnings.append("링크 주소가 비어 있어 건너뛰었습니다.")
+                else:
+                    self.page.keyboard.type(url, delay=max(20, int(self.typed * 1000)))
+                    self._wait(450)
+                    self.page.keyboard.press("Enter")
+                    self._wait(700)
+                    self.page.keyboard.press("Enter")
+                    log(f"제휴 링크 입력: {url}")
+                    try:
+                        recognized = frame.evaluate(
+                            """(u) => {
+                                const key = u.replace(/^https?:\\/\\//, '');
+                                for (const a of document.querySelectorAll('a[href]')) {
+                                    if ((a.href || '').includes(key)) return true;
+                                }
+                                return false;
+                            }""",
+                            url,
+                        )
+                    except Exception:
+                        recognized = True
+                    if not recognized:
+                        warnings.append(f"링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: {url}")
             elif t == "sticker":
                 self.page.keyboard.press("Enter")
                 sleep_ms(80)
@@ -1943,9 +2185,8 @@ def process_job(writer: NaverWriter, job: dict, path: Path) -> dict:
         result["finishedAt"] = now_iso()
         return result
 
-    frame = writer.open_write_page(blog_id)
-
     if mode == "clear_drafts":
+        frame = writer.open_write_page(blog_id)
         deleted, warns = writer.clear_drafts(frame)
         result["warnings"] += warns
         result["deletedDrafts"] = deleted
@@ -1953,6 +2194,14 @@ def process_job(writer: NaverWriter, job: dict, path: Path) -> dict:
         result["finishedAt"] = now_iso()
         return result
 
+    # 임시저장·발행 직전: 쇼핑커넥트 제휴 링크 자동 발급·치환 (실패해도 임시저장은 계속)
+    blocks, aff = prepare_affiliate_link(job, blocks, getattr(writer, "cfg", None), writer)
+    if aff.get("status") not in ("skipped", "no_placeholder"):
+        result["affiliate"] = aff
+    if aff.get("status") not in ("skipped", "ok", "no_placeholder"):
+        result["warnings"].append(f"쇼핑커넥트 링크 자동 발급 실패: {aff.get('message', '')}")
+
+    frame = writer.open_write_page(blog_id)
     writer.type_title(frame, str(job["title"]))
     result["warnings"] += writer.write_blocks(frame, blocks)
 
@@ -2039,6 +2288,11 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "", account: s
                 debug_url=url, profile_dir=account_profile_dir(who, cfg)
             )
             writers[url] = NaverWriter(browsers[url].page, cfg)
+            # 같은 Playwright 인스턴스를 제휴 링크 발급(다른 계정 크롬 CDP)에도 쓸 수 있게 넘긴다
+            try:
+                writers[url].pw = browsers[url]._pw
+            except Exception:
+                pass
         return browsers[url], writers[url]
 
     try:
