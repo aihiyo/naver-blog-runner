@@ -1,0 +1,32 @@
+{
+  "id": "2026-12-17-gkwlgh20-lg-trom-qned-tv-v1",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-17T08:43:39",
+  "finishedAt": "2026-12-17T08:45:10",
+  "url": "",
+  "warnings": [
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/GLh5dqNb"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/GLh5dqNb",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#LG트롬",
+    "#오브제컬렉션",
+    "#세탁기건조기세트",
+    "#LGQNED",
+    "#86QNED75AEA",
+    "#FX24ENR",
+    "#쇼핑커넥트"
+  ]
+}
