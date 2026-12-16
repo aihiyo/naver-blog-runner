@@ -2,11 +2,21 @@
   "id": "2026-12-16-moonikotin-indoor-air-v1",
   "account": "moonikotin",
   "mode": "draft",
-  "status": "failed",
-  "startedAt": "2026-12-16T13:31:02",
-  "finishedAt": "2026-12-16T13:31:02",
+  "status": "drafted",
+  "startedAt": "2026-12-16T14:00:19",
+  "finishedAt": "2026-12-16T14:01:21",
+  "url": "",
   "warnings": [
-    "ComponentEscapeError: 표에서 커서가 빠져나오지 않아 본문 작성을 멈췄습니다. 본문이 표 칸으로 들어가는 것을 막으려고 임시저장하지 않습니다."
+    "표 1행 3번째 칸 입력이 확인되지 않았습니다. (기대: 민감 계층 시설 / 실제: 측정 항목)",
+    "표 4행을 추가하지 못해 남은 2행은 문장으로 대신 넣었습니다."
   ],
-  "shot": "jobs\\results\\2026-12-16-moonikotin-indoor-air-v1-error.png"
+  "tagsToApply": [
+    "#겨울철실내공기질",
+    "#환기방법",
+    "#실내공기정화",
+    "#이산화탄소",
+    "#초미세먼지",
+    "#공기청정기",
+    "#겨울생활정보"
+  ]
 }
