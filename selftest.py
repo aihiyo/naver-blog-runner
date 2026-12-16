@@ -4,6 +4,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -264,6 +265,256 @@ try:
     check("자리 문구 없으면 no_placeholder", info5["status"] == "no_placeholder", info5)
 finally:
     bc_mod.issue_affiliate_link = orig_issue
+
+print("계정별 단일 인스턴스 락 (logs/.runner_{account}.lock)")
+acct = "selftest-acct"
+acct_path = runner.account_lock_path(acct)
+check("잠금 경로는 logs/.runner_{account}.lock", acct_path == runner.LOGS / ".runner_selftest-acct.lock", acct_path)
+check("계정 이름이 비면 all 잠금", runner.account_lock_path("") == runner.LOGS / ".runner_all.lock")
+check("윈도우 금지 문자는 안전하게 치환", runner.account_lock_path("a/b:c") == runner.LOGS / ".runner_a_b_c.lock")
+check("계정 잠금은 git·쓰기 잠금과 섞이지 않음",
+      all(p.name not in (".runner_git.lock", ".runner_write.lock") for p in runner.account_lock_files()))
+
+
+def _drop(path):
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+for _p in (acct_path, runner.account_lock_path("moonikotin-selftest"), runner.account_lock_path("")):
+    _drop(_p)
+try:
+    ok1, why1 = runner.acquire_account_lock(acct)
+    check("첫 실행은 계정 잠금 획득", ok1 is True, why1)
+    check("잠금 파일 생김", acct_path.exists())
+    pid1, token1 = runner._read_lock(acct_path)
+    check("잠금 파일에 내 PID 기록", pid1 == os.getpid(), pid1)
+    check("잠금 파일에 시작 지문 기록", bool(token1), token1)
+
+    ok2, why2 = runner.acquire_account_lock(acct)
+    check("같은 계정 두 번째 실행은 거부", ok2 is False and "실행 중" in why2, why2)
+
+    code = (
+        "import runner, sys; ok, why = runner.acquire_account_lock(%r); print(why); "
+        "sys.exit(0 if ok else 3)" % acct
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], cwd=str(runner.ROOT), capture_output=True, text=True, timeout=60
+    )
+    check(
+        "다른 프로세스에서도 거부(종료 코드 3)",
+        proc.returncode == 3 and "실행 중" in (proc.stdout + proc.stderr),
+        (proc.returncode, proc.stdout[-200:], proc.stderr[-200:]),
+    )
+
+    proc2 = subprocess.run(
+        [sys.executable, "runner.py", "--watch", "--account", acct, "--no-git"],
+        cwd=str(runner.ROOT), capture_output=True, text=True, timeout=120,
+    )
+    check("main() 은 중복 실행이면 ACCOUNT_LOCK_EXIT_CODE 로 종료", proc2.returncode == runner.ACCOUNT_LOCK_EXIT_CODE,
+          (proc2.returncode, proc2.stdout[-300:]))
+    check("중복 실행 안내 문구 출력", "이미" in proc2.stdout and "종료" in proc2.stdout, proc2.stdout[-300:])
+
+    runner.release_account_lock(acct)
+    check("해제하면 잠금 파일 삭제", not acct_path.exists())
+
+    acct_path.write_text("999999 posix:0 2026-01-01T00:00:00 selftest\n", encoding="utf-8")
+    ok3, why3 = runner.acquire_account_lock(acct)
+    check("죽은 PID 가 남긴 잠금은 회수하고 획득", ok3 is True, why3)
+    runner.release_account_lock(acct)
+    check("회수한 잠금도 정리됨", not acct_path.exists())
+
+    acct_path.write_text(f"{os.getpid()} posix:999999999 2026-01-01T00:00:00 selftest\n", encoding="utf-8")
+    ok4, why4 = runner.acquire_account_lock(acct)
+    check("PID 가 재사용된 잠금(시작 지문 다름)도 회수", ok4 is True, why4)
+    runner.release_account_lock(acct)
+
+    ok_all, why_all = runner.acquire_account_lock("")
+    check("전체(all) 러너 잠금 획득", ok_all is True, why_all)
+    ok_acc, why_acc = runner.acquire_account_lock("moonikotin-selftest")
+    check("전체 러너가 도는 중엔 계정 러너 거부", ok_acc is False and "전체" in why_acc, why_acc)
+    runner.release_account_lock("")
+    ok_acc2, _ = runner.acquire_account_lock("moonikotin-selftest")
+    check("전체 잠금 해제 뒤엔 계정 러너 가능", ok_acc2 is True)
+    ok_all2, why_all2 = runner.acquire_account_lock("")
+    check("계정 러너가 도는 중엔 전체 러너도 거부", ok_all2 is False, why_all2)
+    runner.release_account_lock("moonikotin-selftest")
+finally:
+    for _p in (acct_path, runner.account_lock_path("moonikotin-selftest"), runner.account_lock_path("")):
+        _drop(_p)
+
+print("전역 쓰기 순차 락 (logs/.runner_write.lock)")
+wlock = runner.WRITE_LOCK
+check("쓰기 락 경로", wlock == runner.LOGS / ".runner_write.lock")
+
+if wlock.exists() and runner._holder_state(wlock) == "alive" and runner._read_lock(wlock)[0] != os.getpid():
+    print("  ⏭️  다른 러너가 쓰기 잠금을 잡고 있어 이 묶음은 건너뜁니다 (실제 러너를 방해하지 않으려고)")
+else:
+    try:
+        okw = runner.acquire_write_lock(wait_s=5, poll_s=0.2)
+        check("쓰기 잠금 획득", okw is True)
+        check("쓰기 잠금 파일 생김", wlock.exists())
+        check("쓰기 잠금에 내 PID", runner._read_lock(wlock)[0] == os.getpid())
+        check("이미 잡고 있으면 재진입은 그대로 True", runner.acquire_write_lock(wait_s=1, poll_s=0.1) is True)
+
+        code = (
+            "import runner, sys; ok = runner.acquire_write_lock(wait_s=2, poll_s=0.2); "
+            "print('acquired' if ok else 'blocked'); sys.exit(0 if ok else 1)"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(runner.ROOT), capture_output=True, text=True, timeout=60
+        )
+        check(
+            "다른 프로세스는 쓰기 잠금 없이 진행하지 못함",
+            proc.returncode == 1 and "blocked" in proc.stdout,
+            (proc.returncode, proc.stdout[-200:], proc.stderr[-200:]),
+        )
+
+        runner.release_write_lock()
+        check("해제하면 쓰기 잠금 파일 삭제", not wlock.exists())
+
+        wlock.write_text("999999 posix:0 2026-01-01T00:00:00 write\n", encoding="utf-8")
+        okw2 = runner.acquire_write_lock(wait_s=5, poll_s=0.2)
+        check("죽은 PID 남은 쓰기 잠금은 회수하고 획득", okw2 is True)
+        runner.release_write_lock()
+        check("회수한 쓰기 잠금도 정리됨", not wlock.exists())
+
+        wlock.write_text(f"{os.getpid()} posix:999999999 2026-01-01T00:00:00 write\n", encoding="utf-8")
+        okw3 = runner.acquire_write_lock(wait_s=5, poll_s=0.2)
+        check("PID 재사용된 쓰기 잠금도 회수", okw3 is True)
+        runner.release_write_lock()
+
+        # 살아 있는 주인이 있으면 회수하지 않고 기다리기만 한다
+        wlock.write_text(f"{os.getpid()} {runner._process_start_token(os.getpid())} 2026-01-01T00:00:00 write\n", encoding="utf-8")
+        old = time.time() - (runner.WRITE_LOCK_STALE_SECONDS + 600)
+        os.utime(wlock, (old, old))
+        okw4 = runner.acquire_write_lock(wait_s=1.5, poll_s=0.2, stale_s=runner.WRITE_LOCK_STALE_SECONDS)
+        check("살아 있는 주인의 잠금은 시간이 지나도 빼앗지 않고 대기", okw4 is False and wlock.exists(), okw4)
+        _drop(wlock)
+
+        # 두 프로세스가 동시에 노려도 작성 구간이 겹치지 않는다 (한 편 끝나고 다음 편)
+        with tempfile.TemporaryDirectory() as td:
+            marker = Path(td) / "order.txt"
+            script = (
+                "import sys, time\n"
+                f"sys.path.insert(0, {str(runner.ROOT)!r})\n"
+                "import runner\n"
+                "ok = runner.acquire_write_lock(wait_s=40, poll_s=0.05)\n"
+                "if not ok:\n"
+                "    sys.exit(1)\n"
+                "try:\n"
+                f"    with open({str(marker)!r}, 'a', encoding='utf-8') as f:\n"
+                "        f.write('start %.6f\\n' % time.time()); f.flush()\n"
+                "    time.sleep(0.6)\n"
+                f"    with open({str(marker)!r}, 'a', encoding='utf-8') as f:\n"
+                "        f.write('end %.6f\\n' % time.time())\n"
+                "finally:\n"
+                "    runner.release_write_lock()\n"
+            )
+            script_path = Path(td) / "writer_child.py"
+            script_path.write_text(script, encoding="utf-8")
+            procs = [
+                subprocess.Popen([sys.executable, str(script_path)], cwd=str(runner.ROOT),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for _ in range(2)
+            ]
+            outs = [pr.communicate(timeout=120) for pr in procs]
+            codes = [pr.returncode for pr in procs]
+            check("두 프로세스 모두 쓰기 잠금을 차례로 획득", codes == [0, 0], (codes, outs))
+            lines = [ln.split() for ln in marker.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            check("작성 구간이 start/end 2쌍으로 기록됨", len(lines) == 4, lines)
+            if len(lines) == 4:
+                spans = [(float(lines[0][1]), float(lines[1][1])), (float(lines[2][1]), float(lines[3][1]))]
+                check("첫 번째 작성이 완전히 끝난 뒤 두 번째가 시작", spans[1][0] >= spans[0][1], spans)
+                check("각 작성 구간이 실제로 이어짐", all(b > a for a, b in spans), spans)
+        check("테스트 뒤 쓰기 잠금 파일이 남아 있지 않음", not wlock.exists())
+    finally:
+        runner.release_write_lock()
+        _owner, _ = runner._read_lock(wlock)
+        if _owner in (0, os.getpid()):
+            _drop(wlock)
+
+print("작업 한 편은 쓰기 잠금 안에서만 처리 (run_once)")
+
+
+class _DummyBrowser:
+    def __init__(self, cfg):
+        self.page = object()
+        self._pw = None
+        self.owns_browser = False
+
+    def open(self, debug_url=None, profile_dir=None):
+        return self
+
+    def close(self):
+        pass
+
+
+class _DummyPageWriter:
+    def __init__(self, page, cfg):
+        self.page = page
+        self.cfg = cfg
+
+
+_orig = (runner.PENDING, runner.DONE, runner.FAILED, runner.RESULTS, runner.Browser, runner.NaverWriter, runner.process_job)
+import shutil  # noqa: E402
+root = Path(tempfile.mkdtemp(prefix=".selftest-", dir=str(runner.ROOT)))
+if True:
+    pending_dir = root / "pending"
+    pending_dir.mkdir()
+    runner.PENDING = pending_dir
+    runner.DONE = root / "done"
+    runner.FAILED = root / "failed"
+    runner.RESULTS = root / "results"
+    runner.Browser = _DummyBrowser
+    runner.NaverWriter = _DummyPageWriter
+    seen = []
+
+    def _fake_process(writer, job, path):
+        seen.append((job["id"], runner.WRITE_LOCK.exists()))
+        return {
+            "id": job["id"],
+            "account": job.get("account"),
+            "mode": job.get("mode"),
+            "status": "drafted",
+            "startedAt": runner.now_iso(),
+            "finishedAt": runner.now_iso(),
+            "warnings": [],
+        }
+
+    runner.process_job = _fake_process
+    try:
+        for _id, _acc in (("t1", "moonikotin"), ("t2", "gkwlgh20")):
+            (pending_dir / f"{_id}.json").write_text(
+                json.dumps({"id": _id, "account": _acc, "mode": "draft", "title": "t"}), encoding="utf-8"
+            )
+        code = runner.run_once(runner.load_config(), dry_run=False, use_git=False)
+        check("두 계정 작업 모두 처리", code == 0 and len(seen) == 2, (code, seen))
+        check("처리하는 동안 항상 쓰기 잠금이 잡혀 있음", all(flag for _, flag in seen), seen)
+        check("처리가 끝나면 쓰기 잠금은 풀려 있음", not runner.WRITE_LOCK.exists())
+        check("끝난 작업은 done 으로 이동", sorted(p.name for p in runner.DONE.glob("*.json")) == ["t1.json", "t2.json"])
+
+        # 다른 러너가 쓰기 잠금을 잡고 있으면 이번 주기는 손대지 않는다
+        (pending_dir / "t3.json").write_text(
+            json.dumps({"id": "t3", "account": "moonikotin", "mode": "draft", "title": "t"}), encoding="utf-8"
+        )
+        seen.clear()
+        _real_acquire = runner.acquire_write_lock
+        runner.acquire_write_lock = lambda *a, **k: False
+        try:
+            code = runner.run_once(runner.load_config(), dry_run=False, use_git=False)
+        finally:
+            runner.acquire_write_lock = _real_acquire
+        check("쓰기 순서를 못 잡으면 작업을 시작하지 않음", seen == [], seen)
+        check("그 작업은 pending 에 그대로 남음", (pending_dir / "t3.json").exists())
+    finally:
+        (
+            runner.PENDING, runner.DONE, runner.FAILED, runner.RESULTS,
+            runner.Browser, runner.NaverWriter, runner.process_job,
+        ) = _orig
+        shutil.rmtree(root, ignore_errors=True)
 
 print("대기 중인 12/16 쇼핑커넥트 원고에 affiliate_product")
 for _name in ("2026-12-16-moonikotin-roborock-s10maxv-v1.json", "2026-12-16-gkwlgh20-dyson-bigquiet-v1.json"):

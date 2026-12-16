@@ -29,6 +29,24 @@ if errorlevel 1 (
 
 echo [4/4] Checking Chrome connection and Naver login...
 python runner.py --check
+
+rem Exit code 3 = a runner for this account is already running (duplicate start).
+
+if %errorlevel%==3 (
+
+  echo.
+
+  echo [SKIP] Another runner is already running. Keep the existing runner window.
+
+  echo This window will close in 5 seconds. Keep the existing runner window.
+
+  timeout /t 5 /nobreak >nul
+
+  exit /b 3
+
+)
+
+
 if errorlevel 1 (
   echo.
   echo Launching Chrome... Please log in to Naver in that window, then double-click run.bat again.
@@ -41,6 +59,20 @@ if errorlevel 1 (
 echo.
 echo [READY] Watching for jobs... (Auto-updates when runner.py changes)
 python runner.py --watch
+
+rem Exit code 3 = a duplicate runner tried to start (single-instance lock).
+
+if %errorlevel%==3 (
+
+  echo.
+
+  echo [SKIP] Another runner is already running. This window closes now.
+
+  exit /b 3
+
+)
+
+
 if errorlevel 42 (
   echo.
   echo [UPDATE] runner.py updated, restarting automatically...

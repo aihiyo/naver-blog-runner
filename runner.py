@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import contextlib
 import json
 import os
@@ -40,6 +41,7 @@ import random
 import re
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -58,6 +60,21 @@ LOGS = ROOT / "logs"
 GIT_LOCK = ROOT / ".runner_git.lock"
 GIT_LOCK_STALE_SECONDS = 300   # 이보다 오래된 잠금 파일은 죽은 프로세스가 남긴 것으로 보고 회수
 GIT_LOCK_WAIT_SECONDS = 150    # 잠금을 기다리는 최대 시간 (넘으면 경고 후 그냥 진행)
+
+# 같은 계정 러너가 2개 떠서 같은 크롬 창에 이중 타이핑하는 사고를 막는 계정별 단일 인스턴스 락
+# (logs/.runner_{account}.lock — 계정 러너가 이미 살아 있으면 새 프로세스는 경고만 남기고 종료)
+ACCOUNT_LOCK_EXIT_CODE = 3     # '이미 같은 계정 러너가 실행 중' 으로 종료할 때의 종료 코드 (42=재시작과 구분)
+ACCOUNT_LOCK_UNSURE_WAIT_SECONDS = 1.5   # 잠금 파일이 막 만들어져 PID 가 아직 안 적힌 경우 잠깐 기다린다
+
+# 노트북 전체에서 '한 번에 한 편씩' — 계정이 달라도 에디터 작성·링크 발급은 순서대로
+# (logs/.runner_write.lock — 한 계정이 임시저장/발행을 끝낼 때까지 다른 계정 러너는 대기)
+WRITE_LOCK = LOGS / ".runner_write.lock"
+WRITE_LOCK_WAIT_SECONDS = 1800         # 이 시간까지 기다려도 못 잡으면 이번 차례는 건너뛴다(작업은 pending 에 그대로)
+WRITE_LOCK_POLL_SECONDS = 1.5          # 대기 중 다시 시도하는 간격
+WRITE_LOCK_STALE_SECONDS = 1200        # 이만큼 갱신이 없으면 잡고 있는 프로세스가 멈춘 것으로 본다
+WRITE_LOCK_HEARTBEAT_SECONDS = 20      # 잡고 있는 동안 잠금 파일 mtime 을 이 간격으로 갱신
+WRITE_LOCK_UNSURE_WAIT_SECONDS = 3.0   # 잠금 파일이 막 만들어져 PID 가 아직 안 적힌 경우
+WRITE_LOCK_YIELD_SECONDS = 5           # 한 편 끝나면 잠깐 비켜 줘서 다른 계정이 다음 차례를 잡게 한다
 
 LOG_TAG = ""                   # --account 로 실행하면 로그 줄 앞에 계정 이름을 붙인다
 
@@ -236,6 +253,363 @@ def _git_commit_push(message: str) -> None:
             f"미니 PC에서 GitHub 로그인(gh auth login)을 한 번 해두면 해결됩니다. ({text.splitlines()[-1] if text else code})",
             "WARN",
         )
+
+
+# ---------------------------------------------------------------- 프로세스 확인
+
+def _pid_alive(pid: int) -> bool:
+    """PID 가 살아 있는지 확인한다.
+
+    Windows 에서 os.kill(pid, 0) 은 신호를 보내는 대신 프로세스를 종료시킬 수 있어 쓰지 않고,
+    ctypes 로 OpenProcess + GetExitCodeProcess 를 본다. 판단이 안 되면 '살아 있다'로 본다(이중 실행 방지가 우선).
+    """
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except Exception:
+            return True
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                # 권한이 없을 뿐 프로세스는 살아 있는 경우
+                return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+            try:
+                code = wintypes.DWORD()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return True
+                return code.value == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _process_start_token(pid: int) -> str:
+    """프로세스가 시작된 시각 지문. 잠금을 남긴 PID 를 다른 프로세스가 재사용했는지 가려낸다.
+
+    못 구하면 빈 문자열(이때는 PID 생존 여부만 본다).
+    """
+    if not isinstance(pid, int) or pid <= 0:
+        return ""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetProcessTimes.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+            ]
+            kernel32.GetProcessTimes.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return ""
+            try:
+                created = wintypes.FILETIME()
+                exited = wintypes.FILETIME()
+                kernel = wintypes.FILETIME()
+                user = wintypes.FILETIME()
+                if not kernel32.GetProcessTimes(
+                    handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
+                ):
+                    return ""
+                return f"win:{created.dwHighDateTime:08x}{created.dwLowDateTime:08x}"
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return ""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    # comm(프로세스 이름)에 괄호·공백이 들어갈 수 있어 마지막 ')' 뒤부터 필드를 센다. 22번째 필드가 starttime
+    fields = stat.rsplit(")", 1)[-1].split()
+    if len(fields) < 20:
+        return ""
+    return f"posix:{fields[19]}"
+
+
+# ---------------------------------------------------------------- 계정별 단일 인스턴스 락
+
+def account_lock_path(account: str) -> Path:
+    """계정 러너 잠금 파일 경로 (logs/.runner_{account}.lock)."""
+    safe = re.sub(r"[^0-9A-Za-z._-]+", "_", (account or "").strip()) or "all"
+    return LOGS / f".runner_{safe}.lock"
+
+
+def _read_lock(path: Path) -> tuple[int, str]:
+    """잠금 파일에서 (PID, 시작 지문) 을 읽는다. 깨져 있으면 (0, '')."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0, ""
+    parts = text.split()
+    pid = int(parts[0]) if parts and parts[0].isdigit() else 0
+    token = parts[1] if len(parts) > 1 else ""
+    return pid, token
+
+
+def _holder_state(path: Path) -> str:
+    """잠금을 잡고 있는 주인이 살아 있는지: 'alive' / 'stale'(죽었거나 PID 재사용) / 'unknown'(내용 없음)."""
+    pid, token = _read_lock(path)
+    if not pid:
+        return "unknown"
+    if not _pid_alive(pid):
+        return "stale"
+    if token:
+        live = _process_start_token(pid)
+        if live and live != token:
+            return "stale"   # PID 만 같고 다른 프로세스 — 남은 잠금
+    return "alive"
+
+
+def _write_lock_file(path: Path, note: str = "") -> bool:
+    """락 파일을 원자적으로(O_EXCL) 만든다. 이미 있으면 False."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        log(f"잠금 파일을 만들지 못했습니다({exc}): {path.name}", "WARN")
+        return False
+    try:
+        token = _process_start_token(os.getpid())
+        os.write(fd, f"{os.getpid()} {token} {now_iso()} {note}\n".encode("utf-8"))
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return True
+
+
+def _remove_lock_if_mine(path: Path) -> None:
+    pid, _ = _read_lock(path)
+    if pid and pid != os.getpid():
+        return
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def account_lock_files() -> list[Path]:
+    """계정 러너 잠금 파일들(logs/.runner_{account}.lock). git·쓰기 잠금은 뺀다."""
+    if not LOGS.exists():
+        return []
+    skip = {GIT_LOCK.name, WRITE_LOCK.name}
+    return sorted(p for p in LOGS.glob(".runner_*.lock") if p.name not in skip)
+
+
+def _conflicting_runner_lock(key: str, path: Path) -> tuple[str, int] | None:
+    """지금 살아 있는, 나와 부딪히는 러너 잠금을 찾는다.
+
+    같은 계정 잠금이거나, 한쪽이 계정 구분 없이 전체 jobs 를 도는 'all' 잠금이면 부딪힌다.
+    """
+    for other in account_lock_files():
+        if _holder_state(other) != "alive":
+            continue
+        other_key = other.name[len(".runner_"):-len(".lock")]
+        if other == path or key == "all" or other_key == "all":
+            pid, _ = _read_lock(other)
+            return other_key, pid
+    return None
+
+
+def acquire_account_lock(account: str) -> tuple[bool, str]:
+    """같은 계정 러너가 이미 돌고 있으면 (False, 이유) 를 돌려준다. 새 프로세스는 이때 바로 종료한다.
+
+    잠금 파일이 남아 있어도 그 PID 가 죽었거나(PID 재사용 포함) 내용이 비어 있으면
+    오래된 잠금으로 보고 회수한 뒤 새로 잡는다. --account 없이 돌리는 러너는 'all' 로 잡아
+    모든 계정 러너와 서로 배타적으로 동작한다.
+    """
+    key = (account or "").strip() or "all"
+    path = account_lock_path(key)
+    started = time.time()
+    while True:
+        found = _conflicting_runner_lock(key, path)
+        if found:
+            other_key, pid = found
+            if other_key == key:
+                why = f"이미 {key} 계정 러너가 실행 중입니다(PID {pid})"
+            elif other_key == "all":
+                why = f"이미 계정 구분 없이 전체 작업을 도는 러너가 실행 중입니다(PID {pid})"
+            else:
+                why = f"이미 {other_key} 계정 러너가 실행 중입니다(PID {pid}) — 둘을 같이 돌리면 같은 작업을 두 번 처리합니다"
+            return False, why
+        if _write_lock_file(path, note=key):
+            return True, ""
+        state = _holder_state(path)
+        if state == "alive":
+            pid, _ = _read_lock(path)
+            return False, f"이미 {key} 러너가 실행 중입니다(PID {pid})"
+        if state == "unknown":
+            # 다른 프로세스가 파일만 만들고 PID 를 쓰기 전일 수 있다 — 잠깐 기다렸다 다시 본다.
+            if time.time() - started < ACCOUNT_LOCK_UNSURE_WAIT_SECONDS:
+                time.sleep(0.2)
+                continue
+            log(f"내용이 빈 계정 잠금 파일을 회수합니다: {path.name}", "WARN")
+        else:
+            log(f"남은 계정 잠금 파일을 회수합니다(프로세스 없음): {path.name}", "WARN")
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def release_account_lock(account: str) -> None:
+    """내가 잡은 계정 잠금만 지운다."""
+    _remove_lock_if_mine(account_lock_path((account or "").strip() or "all"))
+
+
+# ---------------------------------------------------------------- 전역 쓰기 순차 락
+
+_write_lock_held = False
+_write_lock_heartbeat_stop: threading.Event | None = None
+
+
+def _start_write_heartbeat() -> None:
+    """잡고 있는 동안 잠금 파일 mtime 을 갱신해서 '죽은 잠금' 으로 오인되지 않게 한다."""
+    global _write_lock_heartbeat_stop
+    stop = threading.Event()
+    _write_lock_heartbeat_stop = stop
+
+    def beat() -> None:
+        while not stop.wait(WRITE_LOCK_HEARTBEAT_SECONDS):
+            try:
+                os.utime(WRITE_LOCK, None)
+            except OSError:
+                return
+
+    threading.Thread(target=beat, name="write-lock-heartbeat", daemon=True).start()
+
+
+def _stop_write_heartbeat() -> None:
+    global _write_lock_heartbeat_stop
+    if _write_lock_heartbeat_stop is not None:
+        _write_lock_heartbeat_stop.set()
+        _write_lock_heartbeat_stop = None
+
+
+def acquire_write_lock(
+    wait_s: float = WRITE_LOCK_WAIT_SECONDS,
+    poll_s: float = WRITE_LOCK_POLL_SECONDS,
+    stale_s: float = WRITE_LOCK_STALE_SECONDS,
+) -> bool:
+    """노트북 전체에서 한 번에 한 편만 쓰도록 전역 쓰기 잠금을 잡는다.
+
+    다른 러너가 잡고 있으면 (그 프로세스가 살아 있는 한) 끝날 때까지 기다린다.
+    주인이 죽었거나 PID 가 재사용된 잠금은 회수한다. wait_s 안에 못 잡으면 False(이번 차례 건너뜀).
+    """
+    global _write_lock_held
+    if _write_lock_held:
+        return True   # 이미 내가 잡고 있다
+    started = time.time()
+    waiting_logged = False
+    stuck_logged = False
+    while True:
+        if _write_lock_file(WRITE_LOCK, note="write"):
+            _write_lock_held = True
+            _start_write_heartbeat()
+            return True
+        state = _holder_state(WRITE_LOCK)
+        if state == "alive":
+            pid, _ = _read_lock(WRITE_LOCK)
+            try:
+                age = time.time() - WRITE_LOCK.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > stale_s and not stuck_logged:
+                log(
+                    f"쓰기 잠금 주인(PID {pid})이 {int(age)}초째 갱신이 없습니다 — 멈춘 것 같지만, "
+                    "이중 입력을 막기 위해 계속 기다립니다.",
+                    "WARN",
+                )
+                stuck_logged = True
+            if not waiting_logged:
+                log(f"다른 계정 러너가 글을 쓰는 중(PID {pid}) — 임시저장이 끝날 때까지 순서를 기다립니다.")
+                waiting_logged = True
+        elif state == "unknown":
+            try:
+                age = time.time() - WRITE_LOCK.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > max(stale_s, WRITE_LOCK_UNSURE_WAIT_SECONDS):
+                log(f"내용이 빈 쓰기 잠금 파일을 회수합니다: {WRITE_LOCK.name}", "WARN")
+                try:
+                    WRITE_LOCK.unlink()
+                except OSError:
+                    pass
+                continue
+            time.sleep(0.2)
+            continue
+        else:  # stale
+            log(f"남은 쓰기 잠금을 회수합니다(프로세스 없음): {WRITE_LOCK.name}", "WARN")
+            try:
+                WRITE_LOCK.unlink()
+            except OSError:
+                pass
+            continue
+        if time.time() - started > wait_s:
+            log(
+                "쓰기 순서를 기다리다 시간이 다 돼 이번에는 건너뜁니다. "
+                "(작업 파일은 jobs/pending/ 에 그대로 있습니다)",
+                "ERROR",
+            )
+            return False
+        time.sleep(poll_s)
+
+
+def release_write_lock() -> None:
+    """내가 잡은 전역 쓰기 잠금을 놓는다(다른 프로세스 것이면 그대로 둔다)."""
+    global _write_lock_held
+    _stop_write_heartbeat()
+    _remove_lock_if_mine(WRITE_LOCK)
+    _write_lock_held = False
+
+
+@contextlib.contextmanager
+def write_lock(wait_s: float = WRITE_LOCK_WAIT_SECONDS):
+    """한 편 작성하는 동안만 잡는 전역 쓰기 잠금."""
+    acquired = acquire_write_lock(wait_s=wait_s)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            release_write_lock()
 
 
 # ---------------------------------------------------------------- 작업 파일
@@ -2313,35 +2687,45 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "", account: s
                 log(f"다른 계정 작업이라 건너뜁니다: {p.name} ({job_account(job)})", "WARN")
                 continue
 
-            browser, writer = open_writer(job)
-
+            # 노트북 전체에서 한 번에 한 편만: 다른 계정 러너가 쓰는 중이면 그 글이 끝날 때까지 기다린다.
+            # (에디터 작성 + 쇼핑커넥트 링크 발급이 모두 이 잠금 안에서 이뤄진다)
+            if not acquire_write_lock():
+                log(f"쓰기 순서를 못 잡아 이번 주기에는 건너뜁니다: {p.name}", "WARN")
+                continue
             try:
-                result = process_job(writer, job, p)
-            except LoginRequired as exc:
-                log(f"로그인이 필요합니다: {exc}", "ERROR")
-                result = {
-                    "id": job["id"],
-                    "account": job.get("account"),
-                    "mode": job.get("mode"),
-                    "status": "login_required",
-                    "startedAt": now_iso(),
-                    "finishedAt": now_iso(),
-                    "warnings": ["미니 PC 크롬에서 네이버에 로그인한 뒤 다시 실행해 주세요."],
-                    "shot": screenshot(browser.page, str(job["id"]), "login"),
-                }
-            except Exception as exc:
-                log(f"작업 실패: {job['id']} — {type(exc).__name__}: {exc}", "ERROR")
-                traceback.print_exc()
-                result = {
-                    "id": job["id"],
-                    "account": job.get("account"),
-                    "mode": job.get("mode"),
-                    "status": "failed",
-                    "startedAt": now_iso(),
-                    "finishedAt": now_iso(),
-                    "warnings": [f"{type(exc).__name__}: {exc}"],
-                    "shot": screenshot(browser.page, str(job["id"]), "error"),
-                }
+                browser, writer = open_writer(job)
+
+                try:
+                    result = process_job(writer, job, p)
+                except LoginRequired as exc:
+                    log(f"로그인이 필요합니다: {exc}", "ERROR")
+                    result = {
+                        "id": job["id"],
+                        "account": job.get("account"),
+                        "mode": job.get("mode"),
+                        "status": "login_required",
+                        "startedAt": now_iso(),
+                        "finishedAt": now_iso(),
+                        "warnings": ["미니 PC 크롬에서 네이버에 로그인한 뒤 다시 실행해 주세요."],
+                        "shot": screenshot(browser.page, str(job["id"]), "login"),
+                    }
+                except Exception as exc:
+                    log(f"작업 실패: {job['id']} — {type(exc).__name__}: {exc}", "ERROR")
+                    traceback.print_exc()
+                    result = {
+                        "id": job["id"],
+                        "account": job.get("account"),
+                        "mode": job.get("mode"),
+                        "status": "failed",
+                        "startedAt": now_iso(),
+                        "finishedAt": now_iso(),
+                        "warnings": [f"{type(exc).__name__}: {exc}"],
+                        "shot": screenshot(browser.page, str(job["id"]), "error"),
+                    }
+            finally:
+                # 임시저장/발행이 완전히 끝났으니 다음 계정이 이어서 쓸 수 있게 잠금을 놓는다.
+                release_write_lock()
+
             out = write_result(result)
             log(f"결과 저장: {out.relative_to(ROOT)} ({result['status']})")
 
@@ -2359,6 +2743,10 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "", account: s
             if result["status"] == "login_required":
                 log("로그인 후 다시 실행하면 같은 작업을 이어서 처리합니다.", "WARN")
                 return 2
+
+            if p is not jobs[-1]:
+                # 한 편 쓰고 바로 다음 것을 잡으면 다른 계정이 계속 밀린다 — 잠깐 비켜 준다.
+                sleep_ms(int(float(cfg.get("write_lock_yield_seconds", WRITE_LOCK_YIELD_SECONDS)) * 1000))
     finally:
         close_browsers(browsers, cfg)
     return 0
@@ -2426,6 +2814,25 @@ def main() -> int:
             except Exception as exc:
                 print(f"- {p.name} | 읽기 실패: {exc}")
         return 0
+
+    # 같은 계정 러너(또는 전체를 도는 러너)가 이미 돌고 있으면 여기서 바로 종료한다.
+    # 같은 크롬 CDP 포트에 두 프로세스가 붙어 이중 타이핑하는 사고를 막는 첫 번째 방어선.
+    if not args.dry_run:
+        lock_key = LOG_TAG
+        if not lock_key and args.check:
+            lock_key = (args.blog or cfg.get("default_blog_id") or "").strip()
+        lock_key = lock_key or "all"
+        locked, why = acquire_account_lock(lock_key)
+        if not locked:
+            log(f"중복 실행 차단: {why}", "ERROR")
+            print("")
+            print(f"⚠️  {why}.")
+            print("   같은 계정에서 두 번 입력되는 사고를 막기 위해 이 창은 바로 종료합니다.")
+            print("   이미 떠 있는 러너 창을 그대로 두고 쓰시면 됩니다.")
+            print("")
+            return ACCOUNT_LOCK_EXIT_CODE
+        atexit.register(release_account_lock, lock_key)
+        log(f"계정 잠금 획득: {account_lock_path(lock_key).relative_to(ROOT)}")
 
     if args.check:
         return check(cfg, args.account or args.blog or cfg["default_blog_id"])
