@@ -1,0 +1,32 @@
+{
+  "id": "2026-12-17-moonikotin-bespoke-fridge-1069l-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-17T08:37:50",
+  "finishedAt": "2026-12-17T08:39:19",
+  "url": "",
+  "warnings": [
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/xZK0Lgbs"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/xZK0Lgbs",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#삼성비스포크",
+    "#비스포크냉장고",
+    "#김치냉장고",
+    "#냉장고세트",
+    "#키친핏",
+    "#1069L",
+    "#쇼핑커넥트"
+  ]
+}
