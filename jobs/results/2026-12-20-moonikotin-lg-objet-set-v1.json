@@ -1,0 +1,32 @@
+{
+  "id": "2026-12-20-moonikotin-lg-objet-set-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-20T08:23:59",
+  "finishedAt": "2026-12-20T08:25:45",
+  "url": "",
+  "warnings": [
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/xM5Tk6M6"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/xM5Tk6M6",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#LG디오스매직스페이스",
+    "#LG트롬세탁건조기",
+    "#T876MQQ111",
+    "#FX24ENR-GNG",
+    "#LG가전세트",
+    "#쇼핑커넥트"
+  ]
+}
