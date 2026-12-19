@@ -1,0 +1,32 @@
+{
+  "id": "2026-12-19-moonikotin-samsung-newhome-set-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-19T08:59:52",
+  "finishedAt": "2026-12-19T09:01:36",
+  "url": "",
+  "warnings": [
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/GhwGZYu2"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/GhwGZYu2",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#삼성AI콤보",
+    "#삼성AI냉장고",
+    "#905리터냉장고",
+    "#신혼가전세트",
+    "#세탁건조기",
+    "#쇼핑커넥트"
+  ]
+}
