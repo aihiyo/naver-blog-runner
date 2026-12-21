@@ -1355,8 +1355,12 @@ class NaverWriter:
         return out
 
     def type_lines(self, text: str) -> None:
-        lines = self.wrap_mobile_lines(text, max_chars=24)
+        # 2026-12-21: 문단 안에서 24자마다 Enter를 강제로 넣던 wrap_mobile_lines 사용 중단.
+        # 네이버 에디터의 자동 줄바꿈과 겹쳐 단어 하나만 다음 줄로 떨어지는 문제가 있어,
+        # 원고에 명시된 줄바꿈(\n)에서만 줄을 바꾼다. 문단은 에디터 자동 줄바꿈에 맡긴다.
+        lines = str(text).split("\n")
         for i, line in enumerate(lines):
+            line = line.strip()
             if line:
                 self.page.keyboard.insert_text(line)
                 sleep_ms(random.randint(40, 80))

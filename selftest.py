@@ -48,6 +48,44 @@ check("문자열→문단", types[0] == "p")
 check("image 단수 file 지원", blocks[6]["files"] == ["jobs/assets/a.jpg"])
 check("알 수 없는 타입→문단", types[7] == "p")
 
+print("본문 타이핑 줄바꿈 (문장 중간 24자 강제 줄바꿈 금지)")
+
+
+class _FakeKeyboard:
+    def __init__(self):
+        self.texts = []
+        self.keys = []
+
+    def insert_text(self, t):
+        self.texts.append(t)
+
+    def press(self, k):
+        self.keys.append(k)
+
+
+class _FakePage:
+    def __init__(self):
+        self.keyboard = _FakeKeyboard()
+
+
+def _bare_writer():
+    w = object.__new__(runner.NaverWriter)
+    w.page = _FakePage()
+    w.gap = 0
+    return w
+
+
+_w = _bare_writer()
+_long = "문장 중간에 강제 줄바꿈을 넣지 않고 한 문단을 한 줄로 이어서 입력하는지 확인하는 아주 긴 문장입니다. 마침표 뒤에서만 줄을 바꿉니다."
+_w.type_lines(_long)
+check("긴 한 문단은 Enter 없이 한 번에 입력", _w.page.keyboard.keys == [] and _w.page.keyboard.texts == [_long],
+      (_w.page.keyboard.keys, _w.page.keyboard.texts))
+_w = _bare_writer()
+_w.type_lines("첫 문장입니다.\n둘째 문장입니다.")
+check("명시적 줄바꿈에서만 Enter", _w.page.keyboard.keys == ["Enter"] and
+      _w.page.keyboard.texts == ["첫 문장입니다.", "둘째 문장입니다."],
+      (_w.page.keyboard.keys, _w.page.keyboard.texts))
+
 print("작업 파일 검증")
 with tempfile.TemporaryDirectory() as td:
     p = Path(td) / "j.json"
