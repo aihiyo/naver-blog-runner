@@ -328,6 +328,8 @@ try:
 except Exception as _exc:  # noqa: BLE001
     check("runner.affiliate_spec: min_price 전달", False, _exc)
 check("naver.me 추출", bc.extract_naver_me("복사 https://naver.me/XyZ_123-abc 끝") == "https://naver.me/XyZ_123-abc")
+_qspec = bc.normalize_affiliate_spec({"query": "스탠바이미 2", "product_name": "LG 스탠바이미 2", "product_url": "https://smartstore.naver.com/lgbestjisung/products/11252971778"})
+check("상품 찾기 검색어에 URL 은 넣지 않음", bc.search_queries(_qspec) == ["스탠바이미 2", "LG 스탠바이미 2"], bc.search_queries(_qspec))
 
 print("스페이스 번호 추출 (주소·스크립트·본문)")
 check("주소에서 스페이스", bc.space_id_from_url("https://brandconnect.naver.com/1018265485397984/affiliate/sales-dashboard") == "1018265485397984")

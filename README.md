@@ -216,7 +216,7 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 | `affiliate_product.placeholder` | 자리 문구 (기본값 `[여기에 쇼핑커넥트 상품 링크 삽입]`) |
 | `affiliate_account` | 링크를 발급할 계정. 브랜드 커넥트 가입 계정은 `moonikotin`(포트 9222, 스페이스 `1018265485397984`) 하나뿐이라 `gkwlgh20` 글은 자동으로 `moonikotin` 크롬 CDP 로 발급합니다. |
 
-발급 순서: 먼저 발급 링크 관리(`/{space}/affiliate/products-link`)에서 같은 상품의 기존 링크를 찾고, 없으면 상품 찾기(`/{space}/affiliate/products/search?query=...&tab=product`)에서 같은 상품 카드의 "링크 발급" 버튼을 누릅니다.
+발급 순서: 먼저 발급 링크 관리(`/{space}/affiliate/products-link`)에서 같은 상품의 기존 링크를 찾고, 없으면 상품 찾기(`/{space}/affiliate/products/search?query=...&tab=product`)에서 같은 상품 카드의 "링크 발급" 버튼을 누릅니다. 상품 찾기 검색어는 `query` → `product_name` 순서로 시도하며, `product_url`(스마트스토어 URL)은 검색어로 쓰지 않습니다 — URL이 검색어로 넘어가 "결과가 없습니다"로 실패하던 문제를 막기 위해서입니다. `query`에는 URL이 아닌 정확한 상품명·모델명을 넣고, `product_name`은 숫자 스펙어(예: 14인용·1등급)를 빼고 브랜드·모델명만 적으면 카드 매칭이 잘 됩니다.
 
 발급에 실패(로그인 만료·상품 검색 실패 등)해도 크래시하지 않고 자리 문구를 `[여기에 쇼핑커넥트 상품 링크 삽입 (자동 발급 실패 - 수동 삽입 필요)]` 로 남긴 채 임시저장을 그대로 진행합니다. 결과 JSON 의 `affiliate` 에 발급 결과가, `warnings` 에 실패 사유가 남습니다.
 

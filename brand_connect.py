@@ -584,6 +584,19 @@ def normalize_affiliate_spec(raw) -> dict:
     }
 
 
+def search_queries(spec: dict) -> list[str]:
+    """상품 찾기에서 검색할 검색어 목록. product_url(URL)은 검색어로 쓰지 않는다."""
+    out: list[str] = []
+    for raw in ((spec or {}).get("query"), (spec or {}).get("product_name"), (spec or {}).get("product_url")):
+        q = norm_ws(raw)
+        if not q or q in out:
+            continue
+        if re.match(r"^(?:https?://|www\.)", q, re.I) or "/" in q:
+            continue
+        out.append(q)
+    return out
+
+
 def _item_price(item: dict) -> int | None:
     """상품 dict(발급 링크 표)나 검색 카드 dict 에서 현재 판매가(원)를 읽는다."""
     if not item:
@@ -1627,11 +1640,7 @@ def _issue_in_tab(page, account: str, spec: dict, logf) -> dict:
             logf(f"[{account}] 기존 발급 기록은 있지만 주소를 읽지 못했습니다. 새 발급을 시도합니다.", "WARN")
 
     # 2) 상품 찾기에서 검색해 링크 발급
-    queries: list[str] = []
-    for raw in (spec.get("query"), spec.get("product_name"), spec.get("product_url")):
-        q = norm_ws(raw)
-        if q and q not in queries:
-            queries.append(q)
+    queries: list[str] = search_queries(spec)
     last_note = ""
     for q in queries:
         url = f"{base}{SEARCH_PATH}?query={quote(q)}&tab=product"
