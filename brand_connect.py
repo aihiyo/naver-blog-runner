@@ -13,16 +13,20 @@
   를 읽어 reports/brand_connect.json 에 저장하고 git commit · push 를 시도합니다.
 
 사용법
-    python brand_connect.py                 # moonikotin · gkwlgh20 두 계정 모두 조회
+    python brand_connect.py                 # 브랜드 커넥트 가입 계정(config.json brand_connect_accounts) 조회
     python brand_connect.py --account moonikotin   # 한 계정만 (나머지 계정 결과는 유지)
     python brand_connect.py --no-git        # git 커밋·푸시 없이 JSON 저장만
     python brand_connect.py --headed        # 크롬 창을 앞으로 올려 동작을 눈으로 확인
+    python brand_connect.py --wait-cdp 20 --lock-wait 300  # 자동 실행(start_all.bat · GUI 전체 시작)용
 
 전제
     - start_all.bat (또는 start_chrome_moonikotin.bat / start_chrome_gkwlgh20.bat)으로
       띄운 크롬 창 두 개가 떠 있어야 합니다. (9222 · 9224)
     - 각 크롬 창에 해당 네이버 계정으로 로그인이 살아 있어야 합니다.
       로그인이 풀렸으면 그 크롬 창에서 로그인한 뒤 다시 실행하세요.
+    - 러너(runner.py)와 같은 크롬 창을 함께 씁니다. 러너가 에디터에 글을 쓰는 동안에는
+      같은 전역 쓰기 잠금(logs/.runner_write.lock)을 존중해 작성이 끝난 뒤에 조회합니다.
+      --lock-wait 안에 못 잡으면 조회를 건너뛰고 종료 코드 3 으로 끝납니다(러너는 영향 없음).
 
 결과
     reports/brand_connect.json
@@ -45,6 +49,14 @@ LOG_PATH = ROOT / "logs" / "brand_connect.log"
 
 BRAND_BASE = "https://brandconnect.naver.com"
 SCHEMA_VERSION = 1
+
+# 종료 코드 (GUI · start_all.bat 자동 실행이 구분해서 안내한다)
+EXIT_OK = 0
+EXIT_FAILED = 1        # 조회 대상 계정이 하나도 ok 가 아님 (미로그인·CDP 오류 등)
+EXIT_BUSY = 3          # 다른 러너가 원고를 쓰는 중이라 쓰기 잠금을 못 잡아 건너뜀
+
+# 러너 전역 쓰기 잠금(logs/.runner_write.lock) 대기 기본 시간(초)
+LOCK_WAIT_SECONDS = 300
 
 # 계정 정의: 크롬 CDP 포트(config.json account_ports 우선) + 알려진 스페이스(없으면 자동 감지)
 ACCOUNTS = [
@@ -1776,13 +1788,7 @@ def collect_account(acct: dict, cfg: dict) -> dict:
         "products": {"category": "", "sort": "", "sort_applied": False, "items": [], "it_items": [], "issued_links": [], "note": ""},
     }
 
-    cdp_url = ""
-    try:
-        import runner  # 같은 폴더의 runner.py — 계정 포트 계산 재사용
-        cdp_url = runner.account_debug_url(account, cfg)
-    except Exception:
-        port = (cfg.get("account_ports") or {}).get(account) or DEFAULT_PORTS.get(account, 9222)
-        cdp_url = f"http://127.0.0.1:{int(port)}"
+    cdp_url = account_cdp_url(account, cfg)
 
     try:
         from playwright.sync_api import sync_playwright
@@ -1907,6 +1913,66 @@ def collect_account(acct: dict, cfg: dict) -> dict:
 
 # ---------------------------------------------------------------- 보고서 / git
 
+def account_cdp_url(account: str, cfg: dict) -> str:
+    """계정 크롬의 CDP 주소 (config.json account_ports 우선, 없으면 기본 포트)."""
+    try:
+        import runner  # 같은 폴더의 runner.py — 계정 포트 계산 재사용
+        return runner.account_debug_url(account, cfg)
+    except Exception:
+        port = (cfg.get("account_ports") or {}).get(account) or DEFAULT_PORTS.get(account, 9222)
+        return f"http://127.0.0.1:{int(port)}"
+
+
+def wait_cdp_ready(cdp_url: str, timeout_s: float = 0.0, interval: float = 1.0) -> bool:
+    """크롬 CDP /json/version 이 응답할 때까지 기다린다. timeout_s<=0 이면 즉시 확인만 한다."""
+    import urllib.request
+    deadline = time.time() + max(0.0, float(timeout_s))
+    url = str(cdp_url).rstrip("/") + "/json/version"
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if getattr(resp, "status", 200) == 200:
+                    return True
+        except Exception:
+            pass
+        if time.time() >= deadline:
+            return False
+        time.sleep(interval)
+
+
+def acquire_runner_write_lock(wait_s: float = LOCK_WAIT_SECONDS) -> tuple[bool, str]:
+    """runner.py 의 전역 쓰기 잠금(logs/.runner_write.lock)을 잡는다.
+
+    브랜드 커넥트는 러너와 같은 크롬(9222 moonikotin)에 새 탭을 열어 조회하므로,
+    러너가 에디터에 글을 쓰는 동안(쓰기 잠금 보유 중) 겹치지 않도록 같은 잠금을 존중한다.
+    wait_s 안에 못 잡으면 (False, 이유) 를 돌려준다 → 호출부는 조회를 건너뛴다.
+    runner 모듈을 불러오지 못하면 잠금 없이 진행한다(동기화를 막지 않는 쪽 우선).
+    """
+    try:
+        import runner
+    except Exception as exc:
+        log(f"runner 모듈을 불러오지 못해 쓰기 잠금 없이 진행합니다: {type(exc).__name__}: {exc}", "WARN")
+        return True, ""
+    try:
+        ok = runner.acquire_write_lock(wait_s=max(0.0, float(wait_s)))
+    except Exception as exc:
+        log(f"쓰기 잠금 처리 중 오류 — 잠금 없이 진행합니다: {type(exc).__name__}: {exc}", "WARN")
+        return True, ""
+    if not ok:
+        return False, "다른 러너가 원고를 쓰는 중입니다. 블로그 작성이 끝난 뒤 다시 실행하세요."
+    log("러너 쓰기 순서 잠금 획득 — 브랜드 커넥트 조회를 시작합니다.")
+    return True, ""
+
+
+def release_runner_write_lock() -> None:
+    """acquire_runner_write_lock 으로 잡은 전역 쓰기 잠금을 놓는다."""
+    try:
+        import runner
+        runner.release_write_lock()
+    except Exception as exc:
+        log(f"쓰기 잠금을 풀지 못했습니다: {type(exc).__name__}: {exc}", "WARN")
+
+
 def load_config() -> dict:
     cfg = {
         "chrome_debug_url": "http://127.0.0.1:9222",
@@ -1997,6 +2063,15 @@ def git_commit_push(report_rel: str) -> bool:
             log(f"git commit 실패: {text.splitlines()[-1] if text else code}", "WARN")
             return False
         code, text = _git(["push"])
+        low = text.lower()
+        if code != 0 and any(k in low for k in ("rejected", "non-fast-forward", "fetch first")):
+            # 러너가 그사이 결과를 push 한 뒤라 원격이 앞서 있으면, 한 번 pull --rebase 후 다시 push
+            log("원격에 새 커밋이 있어 pull 후 한 번 더 push 합니다...", "WARN")
+            p_code, p_text = _git(["pull", "--rebase", "--autostash"])
+            if p_code == 0:
+                code, text = _git(["push"])
+            else:
+                log(f"git pull 실패: {p_text.splitlines()[-1] if p_text else p_code}", "WARN")
         if code == 0:
             log("✅ git push 완료 — reports/brand_connect.json")
             return True
@@ -2023,6 +2098,15 @@ def parse_args(argv=None):
     ap.add_argument("--no-git", action="store_true", help="git pull·commit·push 없이 JSON 저장만")
     ap.add_argument("--out", default=str(REPORT_PATH), help="보고서 JSON 경로")
     ap.add_argument("--headed", action="store_true", help="(안내용) 브라우저는 크롬 창에 새 탭으로 열립니다")
+    ap.add_argument(
+        "--lock-wait", type=float, default=LOCK_WAIT_SECONDS,
+        help="러너 전역 쓰기 잠금을 기다리는 최대 초 (기본 300, 0이면 바로 확인만)",
+    )
+    ap.add_argument(
+        "--wait-cdp", type=float, default=0.0,
+        help="크롬 CDP 포트가 열릴 때까지 기다리는 최대 초 (자동 실행 시 20 권장)",
+    )
+    ap.add_argument("--no-lock", action="store_true", help="러너 쓰기 잠금 없이 조회 (테스트용)")
     return ap.parse_args(argv)
 
 
@@ -2057,9 +2141,29 @@ def main(argv=None) -> int:
     if use_git:
         git_pull_safe()
 
-    results = []
-    for acct in targets:
-        results.append(collect_account(acct, cfg))
+    if args.wait_cdp and float(args.wait_cdp) > 0:
+        for acct in targets:
+            url = account_cdp_url(acct["account"], cfg)
+            if not wait_cdp_ready(url, float(args.wait_cdp)):
+                log(f"[{acct['account']}] 크롬 CDP 가 {int(float(args.wait_cdp))}초 안에 열리지 않았습니다 ({url})", "WARN")
+
+    # 러너가 원고를 쓰는 중이면 끝날 때까지 기다렸다가 조회한다 (같은 크롬·같은 스택을 함께 씀)
+    lock_held = False
+    if not args.no_lock:
+        ok_lock, why = acquire_runner_write_lock(args.lock_wait)
+        if not ok_lock:
+            log(f"브랜드 커넥트 동기화를 건너뜁니다 — {why}", "WARN")
+            print("  (블로그 러너는 그대로 계속 동작합니다. 잠시 후 다시 실행해 주세요.)", flush=True)
+            return EXIT_BUSY
+        lock_held = True
+
+    try:
+        results = []
+        for acct in targets:
+            results.append(collect_account(acct, cfg))
+    finally:
+        if lock_held:
+            release_runner_write_lock()
 
     out_path = Path(args.out)
     if not out_path.is_absolute():
@@ -2109,7 +2213,7 @@ def main(argv=None) -> int:
             rel = str(out_path)
         git_commit_push(rel)
 
-    return 0 if any(r.get("status") == "ok" for r in results) else 1
+    return EXIT_OK if any(r.get("status") == "ok" for r in results) else EXIT_FAILED
 
 
 if __name__ == "__main__":

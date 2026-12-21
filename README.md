@@ -59,7 +59,7 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 | --- | --- | --- |
 | `start_chrome_moonikotin.bat` | `moonikotin`용 크롬 (포트 **9222**) | `%LOCALAPPDATA%\NaverBlogRunner\chrome-profile` (기존 로그인 세션 그대로) |
 | `start_chrome_gkwlgh20.bat` | `gkwlgh20`용 크롬 (포트 **9224**) | `%LOCALAPPDATA%\NaverBlogRunner\chrome-profile-gkwlgh20` (새 프로필) |
-| `start_all.bat` | 위 4개를 한 번에 (크롬 2 + 러너 2를 최소화 실행) | 9222 · 9224 |
+| `start_all.bat` | 위 4개를 한 번에 + 브랜드 커넥트 동기화 1회 자동 (크롬 2 + 동기화 1 + 러너 2를 최소화 실행) | 9222 · 9224 |
 | `run_moonikotin.bat` | `python runner.py --watch --account moonikotin` | 9222 |
 | `run_gkwlgh20.bat` | `python runner.py --watch --account gkwlgh20` | 9224 |
 
@@ -75,10 +75,12 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 1. `start_chrome_moonikotin.bat` → `moonikotin` 크롬(포트 9222)
 2. `start_chrome_gkwlgh20.bat` → `gkwlgh20` 크롬(포트 9224)
 3. 크롬 디버깅 포트가 열릴 때까지 6초 대기
-4. `start /min "NaverBlogRunner - moonikotin" cmd /c run_moonikotin.bat` → **최소화된 채** 백그라운드 실행
-5. `start /min "NaverBlogRunner - gkwlgh20" cmd /c run_gkwlgh20.bat` → 마찬가지
+4. `start /min "NaverBlogRunner - BrandConnect" cmd /c "sync_brand_connect.bat" --auto` → **브랜드 커넥트 동기화를 한 번 자동 실행**(최소화 창, 끝나면 스스로 닫힘 · `reports/brand_connect.json` 갱신 후 git push, 러너가 글 쓰는 중이면 끝날 때까지 기다렸다 실행)
+5. `start /min "NaverBlogRunner - moonikotin" cmd /c run_moonikotin.bat` → **최소화된 채** 백그라운드 실행
+6. `start /min "NaverBlogRunner - gkwlgh20" cmd /c run_gkwlgh20.bat` → 마찬가지
 
 - 검은 DOS 창 2개는 화면에 뜨지 않고 **작업표시줄에 최소화된 채** 남습니다. **닫지 마세요** — 닫으면 그 계정 대기열 처리가 멈춥니다.
+- 브랜드 커넥트 자동 동기화는 시작할 때 한 번만 돕니다. 실패(미로그인·네트워크 오류 등)하거나 러너가 글 쓰는 중이라 건너뛰어도 **러너 시작과 원고 작성은 그대로 계속됩니다**. 다시 하려면 `sync_brand_connect.bat` 더블클릭.
 - 크롬 창 2개도 닫지 마세요. 로그인 세션이 유지되어야 러너가 붙습니다.
 - 러너 창을 다시 화면에 올리고 싶으면 작업표시줄의 `NaverBlogRunner - moonikotin` / `NaverBlogRunner - gkwlgh20`을 클릭하면 됩니다.
 - 러너 창 없이 상태를 보려면 폰의 **피클 앱 → 📌 피클 컨트롤 보드 → 📝 블로그 발행 탭**에서 계정별 대기/초안/실패/완료와 원고 미리보기를 보세요.
@@ -107,10 +109,16 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 
 > 기존 `run.bat`은 계정 구분 없이 `jobs/pending/` 전체를 처리합니다. 계정 2개를 같이 돌릴 때는 `run.bat` 대신 위 `run_*.bat` 두 개를 쓰세요.
 
-### ⑦ 브랜드 커넥트 실적·추천 상품 조회 — `sync_brand_connect.bat`
+### ⑦ 브랜드 커넥트 실적·추천 상품 조회 — `sync_brand_connect.bat` (시작 시 자동 + 수동)
 
-평소처럼 `start_all.bat`으로 크롬 두 창(9222 `moonikotin` · 9224 `gkwlgh20`)이 떠 있는 상태에서
-**`sync_brand_connect.bat`을 한 번 더블클릭**하면, 이미 로그인된 그 크롬에 붙어 브랜드 커넥트를 읽어 옵니다.
+`start_all.bat`이나 GUI의 **[▶ 전체 시작]** 을 누르면 브랜드 커넥트 동기화가 **자동으로 한 번** 돌아
+`reports/brand_connect.json`을 갱신하고 커밋·푸시합니다. 수동으로 최신화하려면 크롬 두 창(9222 `moonikotin` · 9224 `gkwlgh20`)이
+떠 있는 상태에서 **`sync_brand_connect.bat`을 더블클릭**하세요(또는 GUI의 **[🛍️ 브랜드 커넥트 동기화]**).
+이미 로그인된 그 크롬에 붙어 브랜드 커넥트를 읽어 옵니다.
+
+- **락 안전장치**: 브랜드 커넥트는 러너와 같은 크롬(9222)을 새 탭으로 함께 씁니다. 러너가 에디터에 글을 쓰는 동안(`logs/.runner_write.lock` 보유 중)에는 같은 전역 쓰기 잠금을 존중해 **작성이 끝난 뒤에** 조회합니다(`--lock-wait`, 기본 300초). 그 안에 못 잡으면 조회를 건너뛰고 종료 코드 `3` 으로 끝나며(기존 보고서는 그대로), 러너는 영향을 받지 않습니다. git 커밋·푸시는 `.runner_git.lock`으로 직렬화되고, 원격이 앞서 거부되면 `pull --rebase` 후 한 번 다시 push합니다.
+- 실패(미로그인 `login_required` · CDP 연결 실패 · 네트워크 오류)해도 종료 코드만 0이 아니게 남고 **블로그 원고 작성 러너는 계속 동작**합니다.
+- `--auto` 로 실행하면 `pause` 없이 끝나고 `--wait-cdp 20 --lock-wait 300`이 붙습니다(`start_all.bat`이 이 방식으로 한 번 실행).
 
 - `brand_connect.py`가 계정별로 스페이스를 자동으로 찾고(알려진 `moonikotin` 스페이스 `1018265485397984` 우선),
   1. **판매 실적** — 최근 업데이트 날짜, 최근 30일 / 전체 누적의 클릭 수 · 주문 건수 · 전환율 · 판매 개수 · 판매 금액 · 예상 수익, 판매 상품 내역
@@ -120,8 +128,9 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
   push가 실패(403 등)하면 콘솔에 `gh auth login` 안내가 나옵니다. 노트북에서 한 번 `gh auth login` → `gh auth setup-git` 후 다시 실행하세요.
 - 폰에서는 **피클 앱 → 📌 피클 컨트롤 보드 → 🛍️ 브랜드 커넥트 탭**에서 계정별 실적과 IT·가전 추천 상품을 그대로 봅니다.
 - 로그인이 풀려 `login_required`가 나오면, 그 계정 크롬 창에서 네이버에 다시 로그인한 뒤 `sync_brand_connect.bat`을 다시 실행하세요.
-- 옵션: `python brand_connect.py --account moonikotin`(한 계정만) · `--no-git`(커밋·푸시 없이 저장만)
-- 파서 점검: `python test_brand_connect.py`(브라우저 없이 104항목)
+- 옵션: `python brand_connect.py --account moonikotin`(한 계정만) · `--no-git`(커밋·푸시 없이 저장만) · `--lock-wait 초`(기본 300) · `--wait-cdp 초`(자동 실행용) · `--no-lock`(잠금 없이, 테스트용)
+- 종료 코드: `0` 성공 · `1` 조회 실패(미로그인 등) · `3` 다른 러너가 원고 쓰는 중이라 건너뜀
+- 파서·잠금 점검: `python test_brand_connect.py`(브라우저 없이 135항목 — 파서 + 러너 쓰기 잠금 존중·종료 코드·CDP 대기·push 재시도)
 
 ### ⑧ GUI 프로그램 — `start_gui.bat` (권장)
 
@@ -137,10 +146,10 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 **사용법**
 
 1. 평소처럼 `start_gui.bat`을 더블클릭합니다. (바로가기를 만들었다면 바탕화면의 `네이버 블로그 러너` 아이콘)
-2. 상단 **[▶ 전체 시작]** — 크롬 2개(9222 `moonikotin`, 9224 `gkwlgh20`)를 띄우고 디버깅 포트가 열리면 러너 2개를 차례로 시작합니다.
+2. 상단 **[▶ 전체 시작]** — 크롬 2개(9222 `moonikotin`, 9224 `gkwlgh20`)를 띄우고 디버깅 포트가 열리면 **브랜드 커넥트 자동 동기화를 한 번 백그라운드로 시작**한 뒤 러너 2개를 차례로 시작합니다. 자동 동기화가 실패하거나 다른 러너가 글 쓰는 중이라 건너뛰어도 러너는 그대로 시작·동작합니다.
    - **[■ 전체 중지]** 는 러너만 중지하고 크롬 창은 로그인 유지 위해 그대로 둡니다.
    - **[↓ 새 원고 받기 (git pull)]** — `runner.py` 의 `git_pull()`(잠금 직렬화 포함)으로 최신 원고를 받아옵니다.
-   - **[브랜드 커넥트 동기화]** — `brand_connect.py` 를 실행하고 결과 로그를 실시간으로 보여줍니다.
+   - **[🛍️ 브랜드 커넥트 동기화]** — 수동으로 `brand_connect.py` 를 실행하고 결과 로그를 실시간 로그 창에 보여줍니다. 자동 실행과 같은 잠금·파일을 씁니다.
    - **[밝게 보기]** / **[어둡게 보기]** — 다크·라이트 테마 전환.
 3. **계정 카드** — 크롬 CDP 상태(실행 중/미실행)를 2초마다 확인하고, 러너 상태(중지됨/실행 중/`login_required` 주의/오류)와 대기·완료 원고 수를 보여줍니다. 카드의 **[크롬 열기]**, **[러너 시작/중지]** 로 계정별로 따로 조작할 수 있습니다.
    - 러너가 `runner.py` 업데이트(종료 코드 42)로 끝나면 GUI 가 자동 재시작합니다.

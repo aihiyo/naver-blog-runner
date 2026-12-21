@@ -5,7 +5,9 @@
 
 - 실행: start_gui.bat 더블클릭 (또는 pythonw naver_blog_gui.pyw)
 - 기능
-  · 상단 바: 전체 시작 / 전체 중지 / 새 원고 받기 (git pull) / 브랜드 커넥트 동기화 / 테마 전환
+  · 상단 바: 전체 시작 / 전체 중지 / 새 원고 받기 (git pull) / 🛍️ 브랜드 커넥트 동기화 / 테마 전환
+  · 전체 시작 때 브랜드 커넥트 동기화(brand_connect.py)를 백그라운드로 한 번 자동 실행
+    (실패해도 러너 시작·원고 작성은 그대로 계속)
   · 계정 카드 (moonikotin 9222 · gkwlgh20 9224): 크롬 CDP 상태, 러너 상태, 대기 원고 수,
     [크롬 열기] / [러너 시작·중지]
   · 탭: 대기 원고(jobs/pending) · 최근 완료(jobs/done) · 실패(jobs/failed) — 파일명·계정·제목·모드·상태·시각
@@ -403,7 +405,7 @@ class RunnerGuiApp:
         self.top_start_btn = ttk.Button(btns, text="▶  전체 시작", command=self.start_all, style="Accent.TButton")
         self.top_stop_btn = ttk.Button(btns, text="■  전체 중지", command=self.stop_all, style="Danger.TButton")
         self.top_git_btn = ttk.Button(btns, text="↓ 새 원고 받기 (git pull)", command=self.do_git_pull, style="Card.TButton")
-        self.top_brand_btn = ttk.Button(btns, text="브랜드 커넥트 동기화", command=self.do_brand_connect, style="Card.TButton")
+        self.top_brand_btn = ttk.Button(btns, text="🛍️ 브랜드 커넥트 동기화", command=self.do_brand_connect, style="Card.TButton")
         self.theme_btn = ttk.Button(btns, text="밝게 보기", command=self.toggle_theme, style="Card.TButton")
         for btn in (self.top_start_btn, self.top_stop_btn, self.top_git_btn, self.top_brand_btn, self.theme_btn):
             btn.pack(side="left", padx=4)
@@ -687,6 +689,18 @@ class RunnerGuiApp:
                         self.refresh_jobs(force=True)
                         pending_n = len(self.jobs_view.pending) if self.jobs_view else 0
                         self._system_log(f"새 원고 받기 완료 — 대기 원고 {pending_n}건.")
+                    if key == "brand_connect" and not payload.get("running"):
+                        rc = payload.get("rc")
+                        if rc == 3:
+                            self._system_log(
+                                "브랜드 커넥트 동기화를 건너뛰었습니다 — 다른 러너가 원고를 쓰는 중입니다. "
+                                "잠시 후 [🛍️ 브랜드 커넥트 동기화]로 다시 실행할 수 있습니다.", "WARN",
+                            )
+                        elif rc not in (0, None):
+                            self._system_log(
+                                "브랜드 커넥트 동기화가 완료되지 않았습니다(미로그인·네트워크 등 — 위 로그 확인). "
+                                "블로그 러너는 그대로 계속 동작합니다.", "WARN",
+                            )
                 elif kind == "batch":
                     self._batch_busy = False
                     self._update_top_buttons()
@@ -917,6 +931,16 @@ class RunnerGuiApp:
             else:
                 self._emit_system("크롬을 열지 못해 포트 대기를 건너뜁니다 — 크롬 창과 로그인을 확인하세요.", "WARN")
 
+            # 브랜드 커넥트 자동 동기화(한 번) — 먼저 시작해 쓰기 잠금을 잡게 하고,
+            # 실패하거나 못 잡아도 아래 러너 시작은 절대 막지 않는다.
+            try:
+                self._start_brand_connect_auto()
+            except Exception as exc:
+                self._emit_system(
+                    f"브랜드 커넥트 자동 동기화를 시작하지 못했습니다(러너는 계속 시작): {type(exc).__name__}: {exc}",
+                    "WARN",
+                )
+
             for acct in self.accounts:
                 self.mgr.start_runner(acct)
         finally:
@@ -979,6 +1003,14 @@ class RunnerGuiApp:
     def do_brand_connect(self) -> None:
         cmd = gui_core.build_brand_connect_command(self.mgr.python_exe, self.root_dir)
         self.mgr.run_oneshot("brand_connect", cmd, label="브랜드 커넥트 동기화")
+
+    def _start_brand_connect_auto(self) -> bool:
+        """전체 시작과 함께 브랜드 커넥트 동기화를 백그라운드에서 한 번 실행한다."""
+        if self.mgr.is_oneshot_running("brand_connect"):
+            self._emit_system("브랜드 커넥트 동기화가 이미 진행 중이라 자동 실행은 건너뜁니다.", "INFO")
+            return False
+        cmd = gui_core.build_brand_connect_auto_command(self.mgr.python_exe, self.root_dir)
+        return self.mgr.run_oneshot("brand_connect", cmd, label="브랜드 커넥트 자동 동기화")
 
     # ------------------------------------------------------------ 종료
 

@@ -319,6 +319,11 @@ print("fake gui runner sleeping", flush=False)
 time.sleep(60)
 '''
 
+FAKE_BRAND_CONNECT_SOURCE = r'''
+print("fake brand connect start", flush=False)
+print("fake brand connect done", flush=False)
+'''
+
 
 def wait_until(predicate, timeout=8.0, interval=0.03):
     deadline = time.time() + timeout
@@ -347,6 +352,7 @@ class GuiSmokeTests(unittest.TestCase):
             "default_blog_id": "moonikotin",
         }), encoding="utf-8")
         (self.root_dir / "runner.py").write_text(FAKE_RUNNER_SOURCE, encoding="utf-8")
+        (self.root_dir / "brand_connect.py").write_text(FAKE_BRAND_CONNECT_SOURCE, encoding="utf-8")
         make_job(self.root_dir / "jobs" / "pending" / "2026-12-21-moonikotin-a-v1.json", {
             "id": "2026-12-21-moonikotin-a-v1", "account": "moonikotin", "mode": "draft", "title": "대기 원고 하나",
         }, mtime=1000)
@@ -409,6 +415,8 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertIn("최근 완료 1건", app.cards["moonikotin"]["jobs_text"].options["text"])
         # 시스템 시작 로그
         self.assertIn("GUI 시작", app.log_text.content)
+        # 수동 브랜드 커넥트 버튼이 상단 바에 있다
+        self.assertIn("브랜드 커넥트 동기화", app.top_brand_btn.options["text"])
 
     def test_log_stream_filters_and_autoscroll(self):
         app = self.app
@@ -607,6 +615,13 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertIn("전체 시작", app.log_text.content)
         self.assertIn("moonikotin 크롬 연결 확인 (CDP 9222)", app.log_text.content)
         self.assertIn("gkwlgh20 크롬 연결 확인 (CDP 9224)", app.log_text.content)
+        # 전체 시작 시 브랜드 커넥트 동기화가 자동으로 한 번 실행되어 실시간 로그에 보인다
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), "fake brand connect done" in app.log_text.content and app.top_brand_btn.options["state"] == "normal")[1],
+            timeout=8.0,
+        ), app.log_text.content)
+        self.assertIn("브랜드 커넥트 자동 동기화", app.log_text.content)
+        self.assertEqual(app.log_text.content.count("fake brand connect start"), 1)
         self.assertTrue(wait_until(
             lambda: (self.pump(), app.log_text.content.count("args=--watch --account") >= 2 and app.log_text.content.count("fake gui runner sleeping") >= 2)[1],
             timeout=8.0,
@@ -621,6 +636,35 @@ class GuiSmokeTests(unittest.TestCase):
         ), (app._runner_state, app.log_text.content))
         self.assertEqual(app.mgr.running_accounts(), [])
         self.assertEqual(app.top_stop_btn.options["state"], "normal")
+
+    def test_start_all_auto_brand_connect_failure_keeps_runners(self):
+        app = self.app
+        # 브랜드 커넥트가 실패(미로그인 등 rc=1)해도 러너 시작·실행은 계속되어야 한다
+        (self.root_dir / "brand_connect.py").write_text(
+            "import sys\nprint('brand_connect login_required', flush=False)\nsys.exit(1)\n",
+            encoding="utf-8",
+        )
+        app._launch_chrome = lambda account: (True, f"{account} 크롬 실행 요청")
+        gui_core.wait_for_ports = lambda ports, **k: {a: True for a in ports}
+        app.start_all()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), app._batch_busy is False and all(app._runner_state[a] == "running" for a in app.accounts))[1],
+            timeout=8.0,
+        ), (app._runner_state, app.log_text.content))
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     "브랜드 커넥트 자동 동기화" in app.log_text.content
+                     and "블로그 러너는 그대로 계속 동작합니다" in app.log_text.content)[1],
+            timeout=8.0,
+        ), app.log_text.content)
+        self.assertIn("brand_connect login_required", app.log_text.content)
+        self.assertEqual(len(app.mgr.running_accounts()), 2)
+        self.assertEqual(app.top_brand_btn.options["state"], "normal")
+        app.stop_all()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), app._batch_busy is False and app.mgr.running_accounts() == [])[1],
+            timeout=10.0,
+        ), (app._runner_state, app.log_text.content))
 
     def test_close_confirm_and_shutdown(self):
         app = self.app

@@ -449,16 +449,152 @@ bc.git_pull_safe = lambda: None
 bc.git_commit_push = lambda rel: True
 try:
     with tempfile.TemporaryDirectory() as td:
-        rc = bc.main(["--no-git", "--out", str(Path(td) / "rep.json")])
+        rc = bc.main(["--no-git", "--no-lock", "--out", str(Path(td) / "rep.json")])
     check("기본 main 은 moonikotin 만 조회", _seen == ["moonikotin"], _seen)
     _seen.clear()
     with tempfile.TemporaryDirectory() as td:
-        rc2 = bc.main(["--no-git", "--account", "gkwlgh20", "--out", str(Path(td) / "rep.json")])
+        rc2 = bc.main(["--no-git", "--no-lock", "--account", "gkwlgh20", "--out", str(Path(td) / "rep.json")])
     check("--account gkwlgh20 명시 시 조회 시도", _seen == ["gkwlgh20"], _seen)
 finally:
     bc.collect_account = _orig_collect
     bc.git_pull_safe = _orig_pull
     bc.git_commit_push = _orig_commit
+
+print("러너 쓰기 잠금 존중 (브랜드 커넥트 ↔ runner.py 같은 크롬)")
+import os  # noqa: E402
+import socket  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from http.server import BaseHTTPRequestHandler, HTTPServer  # noqa: E402
+
+_orig_wlock = runner_mod.WRITE_LOCK
+_orig_wlock_held = getattr(runner_mod, "_write_lock_held", False)
+with tempfile.TemporaryDirectory() as td:
+    runner_mod.WRITE_LOCK = Path(td) / ".runner_write.lock"
+    try:
+        ok_acq, why_acq = bc.acquire_runner_write_lock(0)
+        check("쓰기 잠금이 비어 있으면 바로 잡음", ok_acq is True, why_acq)
+        check("쓰기 잠금 파일 생성", runner_mod.WRITE_LOCK.exists())
+        bc.release_runner_write_lock()
+        check("놓으면 잠금 파일 정리", not runner_mod.WRITE_LOCK.exists())
+
+        holder_made = runner_mod._write_lock_file(runner_mod.WRITE_LOCK, note="write")
+        check("가짜 점유자 잠금 생성", holder_made is True)
+        ok_busy, why_busy = bc.acquire_runner_write_lock(0)
+        check("점유 중이면 (False, 이유)", ok_busy is False and "다른 러너" in why_busy, (ok_busy, why_busy))
+
+        _seen_lock = []
+        _orig_collect2 = bc.collect_account
+        bc.collect_account = lambda acct, cfg: (_seen_lock.append(acct["account"]) or {"account": acct["account"], "status": "ok"})
+        try:
+            with tempfile.TemporaryDirectory() as out_td:
+                out_json = Path(out_td) / "rep.json"
+                rc_busy = bc.main(["--no-git", "--lock-wait", "0", "--out", str(out_json)])
+                check("잠금 점유 시 main 종료 코드 3", rc_busy == bc.EXIT_BUSY, rc_busy)
+                check("잠금 점유 시 조회 안 함", _seen_lock == [], _seen_lock)
+                check("잠금 점유 시 기존 보고서 안 건드림", not out_json.exists())
+        finally:
+            bc.collect_account = _orig_collect2
+        try:
+            runner_mod.WRITE_LOCK.unlink()
+        except OSError:
+            pass
+
+        _rel = []
+        _orig_acq = bc.acquire_runner_write_lock
+        _orig_rel = bc.release_runner_write_lock
+        bc.acquire_runner_write_lock = lambda wait_s=0: (True, "")
+        bc.release_runner_write_lock = lambda: _rel.append(1)
+        bc.collect_account = lambda acct, cfg: (_ for _ in ()).throw(RuntimeError("boom"))
+        try:
+            with tempfile.TemporaryDirectory() as out_td:
+                raised = False
+                try:
+                    bc.main(["--no-git", "--out", str(Path(out_td) / "rep.json")])
+                except RuntimeError:
+                    raised = True
+                check("조회 예외는 그대로 전파", raised is True)
+                check("조회 예외에도 쓰기 잠금 해제", _rel == [1], _rel)
+        finally:
+            bc.acquire_runner_write_lock = _orig_acq
+            bc.release_runner_write_lock = _orig_rel
+            bc.collect_account = _orig_collect
+    finally:
+        try:
+            runner_mod.WRITE_LOCK.unlink()
+        except OSError:
+            pass
+        runner_mod.WRITE_LOCK = _orig_wlock
+        runner_mod._write_lock_held = _orig_wlock_held
+
+print("CDP 대기 (--wait-cdp)")
+
+
+class _CdpHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/json/version":
+            body = b'{"Browser":"Chrome"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+srv = HTTPServer(("127.0.0.1", 0), _CdpHandler)
+_srv_port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+try:
+    check("CDP 응답 있으면 True", bc.wait_cdp_ready(f"http://127.0.0.1:{_srv_port}", 1.0) is True)
+finally:
+    srv.shutdown()
+    srv.server_close()
+_sock = socket.socket()
+_sock.bind(("127.0.0.1", 0))
+_closed_port = _sock.getsockname()[1]
+_sock.close()
+_t0 = time.time()
+check("CDP 없으면 timeout=0 에서 즉시 False", bc.wait_cdp_ready(f"http://127.0.0.1:{_closed_port}", 0) is False)
+check("CDP timeout=0 은 오래 기다리지 않음", time.time() - _t0 < 3.0)
+check("account_cdp_url 은 계정 포트 매핑", bc.account_cdp_url("moonikotin", {"account_ports": {"moonikotin": 9333}}).endswith(":9333"))
+
+print("git push 거부 시 pull --rebase 후 한 번 재시도")
+_calls_r = []
+
+
+def _fake_push_rejected_then_ok(args, timeout=120):
+    _calls_r.append(list(args))
+    if args and args[0] == "commit":
+        return 0, "[main abc] chore"
+    if args and args[0] == "push":
+        if sum(1 for c in _calls_r if c[0] == "push") == 1:
+            return 1, "! [rejected] main -> main (fetch first)"
+        return 0, ""
+    return 0, ""
+
+
+_orig_git2 = bc._git
+_orig_lock2 = runner_mod.GIT_LOCK
+with tempfile.TemporaryDirectory() as td:
+    runner_mod.GIT_LOCK = Path(td) / ".runner_git.lock"
+    bc._git = _fake_push_rejected_then_ok
+    try:
+        ok_retry = bc.git_commit_push("reports/brand_connect.json")
+    finally:
+        bc._git = _orig_git2
+        runner_mod.GIT_LOCK = _orig_lock2
+    check("거부 후 재시도 성공", ok_retry is True, _calls_r)
+    check(
+        "거부 시 pull --rebase --autostash 후 push 재시도",
+        [c[0] for c in _calls_r] == ["add", "commit", "push", "pull", "push"] and "--rebase" in _calls_r[3],
+        _calls_r,
+    )
+    check("재시도 후 lock 정리", not runner_mod.GIT_LOCK.exists())
 
 print(f"\n통과 {ok} / 실패 {fail}")
 sys.exit(1 if fail else 0)

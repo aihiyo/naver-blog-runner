@@ -262,6 +262,17 @@ class CommandTests(unittest.TestCase):
         cmd2 = gui_core.build_brand_connect_command(sys.executable, Path("/tmp/repo"))
         self.assertEqual(cmd2[1], "-u")
         self.assertTrue(cmd2[2].endswith("brand_connect.py"))
+        self.assertEqual(cmd2[3:], [])  # 수동 실행은 기본 인자 없이
+
+    def test_brand_connect_auto_command(self):
+        cmd = gui_core.build_brand_connect_command(sys.executable, Path("/tmp/repo"), wait_cdp=20, lock_wait=300)
+        self.assertTrue(cmd[2].endswith("brand_connect.py"))
+        self.assertEqual(cmd[3:], ["--wait-cdp", "20", "--lock-wait", "300"])
+        auto = gui_core.build_brand_connect_auto_command(sys.executable, Path("/tmp/repo"))
+        self.assertEqual(auto[3:], [
+            "--wait-cdp", str(gui_core.BRAND_CONNECT_AUTO_WAIT_CDP),
+            "--lock-wait", str(gui_core.BRAND_CONNECT_AUTO_LOCK_WAIT),
+        ])
 
 
 class JobTests(unittest.TestCase):

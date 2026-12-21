@@ -9,6 +9,7 @@
   · jobs/pending · jobs/done · jobs/failed · jobs/results 읽기
   · 러너 subprocess (python -u runner.py --watch --account <계정>) 실행·로그 스트림·종료 코드 처리
   · 일회성 작업 (git pull, brand_connect.py) 실행
+    — 전체 시작 때 브랜드 커넥트 동기화를 자동으로 한 번 실행하는 명령도 여기서 만든다
   · 바탕화면 바로가기(.lnk) 생성용 PowerShell 스크립트
 - 이 모듈은 tkinter 를 import 하지 않으므로 헤드리스 환경에서도 단위 테스트할 수 있다.
 """
@@ -308,8 +309,31 @@ def build_git_pull_command(python_exe: str) -> list:
     return [str(python_exe), "-u", "-c", code]
 
 
-def build_brand_connect_command(python_exe: str, root_dir: Path) -> list:
-    return [str(python_exe), "-u", str(Path(root_dir) / "brand_connect.py")]
+def build_brand_connect_command(
+    python_exe: str,
+    root_dir: Path,
+    wait_cdp: float = 0,
+    lock_wait: Optional[float] = None,
+) -> list:
+    cmd = [str(python_exe), "-u", str(Path(root_dir) / "brand_connect.py")]
+    if wait_cdp and float(wait_cdp) > 0:
+        cmd += ["--wait-cdp", str(int(wait_cdp))]
+    if lock_wait is not None:
+        cmd += ["--lock-wait", str(int(lock_wait))]
+    return cmd
+
+
+# 전체 시작 자동 동기화: 크롬 CDP 가 열릴 때까지 최대 20초, 러너 쓰기 잠금은 최대 5분 기다린다.
+BRAND_CONNECT_AUTO_WAIT_CDP = 20
+BRAND_CONNECT_AUTO_LOCK_WAIT = 300
+
+
+def build_brand_connect_auto_command(python_exe: str, root_dir: Path) -> list:
+    return build_brand_connect_command(
+        python_exe, root_dir,
+        wait_cdp=BRAND_CONNECT_AUTO_WAIT_CDP,
+        lock_wait=BRAND_CONNECT_AUTO_LOCK_WAIT,
+    )
 
 
 class ProcessManager:
