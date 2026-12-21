@@ -123,6 +123,37 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 - 옵션: `python brand_connect.py --account moonikotin`(한 계정만) · `--no-git`(커밋·푸시 없이 저장만)
 - 파서 점검: `python test_brand_connect.py`(브라우저 없이 104항목)
 
+### ⑧ GUI 프로그램 — `start_gui.bat` (권장)
+
+검은 창 없이 **한 화면에서 크롬·러너·원고·로그를 모두 보고 조작**하는 Windows GUI 입니다.
+Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 없이** `git pull` 후 바로 실행됩니다.
+
+| 파일 | 하는 일 |
+| --- | --- |
+| `start_gui.bat` | GUI 실행 (`pythonw naver_blog_gui.pyw`, 콘솔 창 없음) |
+| `naver_blog_gui.py` / `naver_blog_gui.pyw` | GUI 본체 (`gui_core.py` 가 헤드리스 로직) |
+| `바탕화면_바로가기_만들기.bat` | 더블클릭 한 번으로 바탕화면에 **네이버 블로그 러너** 바로가기(.lnk) 생성 |
+
+**사용법**
+
+1. 평소처럼 `start_gui.bat`을 더블클릭합니다. (바로가기를 만들었다면 바탕화면의 `네이버 블로그 러너` 아이콘)
+2. 상단 **[▶ 전체 시작]** — 크롬 2개(9222 `moonikotin`, 9224 `gkwlgh20`)를 띄우고 디버깅 포트가 열리면 러너 2개를 차례로 시작합니다.
+   - **[■ 전체 중지]** 는 러너만 중지하고 크롬 창은 로그인 유지 위해 그대로 둡니다.
+   - **[↓ 새 원고 받기 (git pull)]** — `runner.py` 의 `git_pull()`(잠금 직렬화 포함)으로 최신 원고를 받아옵니다.
+   - **[브랜드 커넥트 동기화]** — `brand_connect.py` 를 실행하고 결과 로그를 실시간으로 보여줍니다.
+   - **[밝게 보기]** / **[어둡게 보기]** — 다크·라이트 테마 전환.
+3. **계정 카드** — 크롬 CDP 상태(실행 중/미실행)를 2초마다 확인하고, 러너 상태(중지됨/실행 중/`login_required` 주의/오류)와 대기·완료 원고 수를 보여줍니다. 카드의 **[크롬 열기]**, **[러너 시작/중지]** 로 계정별로 따로 조작할 수 있습니다.
+   - 러너가 `runner.py` 업데이트(종료 코드 42)로 끝나면 GUI 가 자동 재시작합니다.
+   - `login_required`(종료 코드 2)면 카드에 주의가 뜨고, 크롬 창에서 네이버 로그인 후 **[러너 시작]** 을 누르면 이어서 처리합니다.
+4. **탭** — `대기 원고`(`jobs/pending`) · `최근 완료`(`jobs/done`) · `실패`(`jobs/failed`) 목록을 파일명·계정·제목·모드·상태·시각으로 보여주고, **[새로고침]** 또는 자동(4초)으로 갱신합니다.
+5. **실시간 로그** — 러너를 `python -u`(버퍼링 없음, `PYTHONUNBUFFERED=1`·`PYTHONUTF8=1`)로 실행해 한 줄씩 즉시 표시합니다.
+   - `전체` / `moonikotin` / `gkwlgh20` / `시스템` 필터 버튼, **자동 스크롤** 토글, **로그 지우기** 버튼.
+   - `ERROR`(빨강) · `WARN`(노랑) · `시스템`(파랑) 색 구분.
+6. 창을 닫을 때 실행 중인 러너가 있으면 확인 후 모두 중지하고 종료합니다. (크롬 창은 그대로 둡니다)
+
+> `gui_core.py` 는 tkinter 없이 동작하는 핵심 로직(CDP 확인, 원고 목록 읽기, subprocess 스트림, 바로가기 스크립트)입니다.
+> 점검: `python test_gui_core.py`(34항목) · `python test_gui_smoke.py`(가짜 tkinter 스모크 12항목)
+
 ---
 
 ## 작업 JSON
@@ -224,8 +255,9 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 `--no-git`으로 git 없이 폴더만으로 시험할 수 있습니다.
 `--only 2026-12-13-moonikotin-boiler-away-mode` 처럼 한 건만 골라 돌릴 수도 있습니다.
 
-브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(121항목).
+브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(123항목).
 표 블록(칸 입력·행 추가·탈출 확인)은 브라우저 없이 흉내 낸 점검을 따로 돌립니다: `python test_table_logic.py`(13항목).
+GUI 점검: `python test_gui_core.py`(34항목) · `python test_gui_smoke.py`(12항목).
 
 ---
 
