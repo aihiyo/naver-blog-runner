@@ -1,0 +1,32 @@
+{
+  "id": "2026-12-21-moonikotin-galaxytab-s12-ultra-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-21T10:38:32",
+  "finishedAt": "2026-12-21T10:40:08",
+  "url": "",
+  "warnings": [
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "인용구 글자가 일부만 들어갔을 수 있습니다. 화면을 확인해 주세요.",
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/Ix0j0WNU"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/Ix0j0WNU",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#갤럭시탭S12울트라",
+    "#삼성갤럭시탭",
+    "#SM-X940",
+    "#갤럭시탭256GB",
+    "#태블릿추천",
+    "#쇼핑커넥트"
+  ]
+}
