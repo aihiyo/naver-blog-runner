@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-21-moonikotin-energy-voucher-v2",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "login_required",
+  "startedAt": "2026-12-21T10:58:34",
+  "finishedAt": "2026-12-21T10:58:34",
+  "warnings": [
+    "미니 PC 크롬에서 네이버에 로그인한 뒤 다시 실행해 주세요."
+  ],
+  "shot": "jobs\\results\\2026-12-21-moonikotin-energy-voucher-v2-login.png"
+}
