@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-21-gkwlgh20-lg-dishwasher-due6bgl1e-v2",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-21T14:52:05",
+  "finishedAt": "2026-12-21T14:53:49",
+  "url": "",
+  "warnings": [
+    "쇼핑커넥트 링크 자동 발급 실패: 검색어 'https://smartstore.naver.com/lgbestjisung/products/11252971778' 결과가 없습니다."
+  ],
+  "affiliate": {
+    "status": "failed",
+    "url": "",
+    "source": "",
+    "message": "검색어 'https://smartstore.naver.com/lgbestjisung/products/11252971778' 결과가 없습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#LG디오스식기세척기",
+    "#DUE6BGL1E",
+    "#14인용식기세척기",
+    "#빌트인식기세척기",
+    "#열풍건조",
+    "#쇼핑커넥트"
+  ]
+}
