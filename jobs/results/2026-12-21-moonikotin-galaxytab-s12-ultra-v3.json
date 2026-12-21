@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-21-moonikotin-galaxytab-s12-ultra-v3",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-21T14:50:35",
+  "finishedAt": "2026-12-21T14:52:05",
+  "url": "",
+  "warnings": [
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/Ix0j0WNU"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/Ix0j0WNU",
+    "source": "existing",
+    "message": "이미 발급된 링크를 그대로 넣었습니다. ([라이브 혜택가 162만]삼성전자 갤럭시탭 S12 울트라 WiFi 256)",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#갤럭시탭S12울트라",
+    "#삼성갤럭시탭",
+    "#SM-X940",
+    "#갤럭시탭256GB",
+    "#태블릿추천",
+    "#쇼핑커넥트"
+  ]
+}
