@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-21-gkwlgh20-lg-dishwasher-due6bgl1e-v1",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-21T14:32:39",
+  "finishedAt": "2026-12-21T14:33:57",
+  "url": "",
+  "warnings": [
+    "쇼핑커넥트 링크 자동 발급 실패: 링크 발급 중 오류: Error: BrowserType.connect_over_cdp: connect ECONNREFUSED 127.0.0.1:9222\nCall log:\n  - <ws preparing> retrieving websocket url from http://127.0.0.1:9222\n"
+  ],
+  "affiliate": {
+    "status": "failed",
+    "url": "",
+    "source": "",
+    "message": "링크 발급 중 오류: Error: BrowserType.connect_over_cdp: connect ECONNREFUSED 127.0.0.1:9222\nCall log:\n  - <ws preparing> retrieving websocket url from http://127.0.0.1:9222\n",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#LG디오스식기세척기",
+    "#DUE6BGL1E",
+    "#14인용식기세척기",
+    "#빌트인식기세척기",
+    "#열풍건조",
+    "#쇼핑커넥트"
+  ]
+}
