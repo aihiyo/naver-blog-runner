@@ -1950,6 +1950,15 @@ class NaverWriter:
         """
         if not rows:
             return False
+        # 2026-12-21: 실제 네이버 에디터(기본 3x3 표)에서는 4행부터 행 추가가 실패해 남은 행이
+        # ' · ' 로 이은 문장으로 풀리는 일이 반복됐다. 원고 표는 3행 이하로 쓰는 게 안전하다.
+        _n_rows, _n_cols = table_geometry(rows)
+        if _n_rows > DEFAULT_TABLE_ROWS or _n_cols > DEFAULT_TABLE_COLS:
+            log(
+                f"표가 {_n_rows}행 x {_n_cols}열입니다. 네이버 기본 표는 {DEFAULT_TABLE_ROWS}x{DEFAULT_TABLE_COLS}라"
+                f" 3x3을 넘는 부분은 행 추가에 실패하면 문장으로 대체됩니다. (원고 표는 3행 이하 권장)",
+                "WARN",
+            )
         before = len(self._components(frame, TABLE_SELECTOR, TABLE_FALLBACK_SELECTOR))
         # 표 아래에 빈 본문 문단을 미리 남긴다: Enter 2번 → ArrowUp 1번
         try:
