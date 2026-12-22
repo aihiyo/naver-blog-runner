@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-22-moonikotin-samsung-infinite-ai-purifier-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-22T09:09:18",
+  "finishedAt": "2026-12-22T09:10:52",
+  "url": "",
+  "warnings": [
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/551Aagll"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/551Aagll",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#삼성공기청정기",
+    "#인피니트AI공기청정기",
+    "#리유저블필터",
+    "#100제곱미터",
+    "#무풍청정",
+    "#쇼핑커넥트"
+  ]
+}
