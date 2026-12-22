@@ -598,5 +598,259 @@ with tempfile.TemporaryDirectory() as td:
     )
     check("재시도 후 lock 정리", not runner_mod.GIT_LOCK.exists())
 
+print("cp949 UnicodeDecodeError 재발 방지 (subprocess UTF-8)")
+import ast  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+
+_orig_sp_run = _subprocess.run
+_cap_git_kw = []
+
+
+def _capture_run(cmd, **kw):
+    _cap_git_kw.append(kw)
+    return _subprocess.CompletedProcess(cmd, 0, stdout="브랜드 커넥트 ok", stderr="")
+
+
+_subprocess.run = _capture_run
+try:
+    _bc_code, _bc_text = bc._git(["status"])
+finally:
+    _subprocess.run = _orig_sp_run
+check(
+    "brand_connect._git 이 encoding=utf-8 · errors=replace 로 git 출력을 읽음",
+    bool(_cap_git_kw) and _cap_git_kw[-1].get("encoding") == "utf-8" and _cap_git_kw[-1].get("errors") == "replace",
+    _cap_git_kw,
+)
+check("brand_connect._git 결과에 한글 출력 보존", _bc_code == 0 and "브랜드 커넥트" in _bc_text, (_bc_code, _bc_text))
+
+_cap_git_kw.clear()
+_subprocess.run = _capture_run
+try:
+    _r_code, _r_text = runner_mod.run_git(["status"])
+finally:
+    _subprocess.run = _orig_sp_run
+check(
+    "runner.run_git 도 encoding=utf-8 · errors=replace",
+    bool(_cap_git_kw) and _cap_git_kw[-1].get("encoding") == "utf-8" and _cap_git_kw[-1].get("errors") == "replace",
+    _cap_git_kw,
+)
+
+_proc_ko = _subprocess.run(
+    [sys.executable, "-c", "import sys; sys.stdout.buffer.write('브랜드 커넥트 cp949 테스트'.encode('utf-8'))"],
+    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+)
+check(
+    "UTF-8 한글(0xeb…) 출력을 encoding='utf-8' 로 읽어도 오류 없음",
+    _proc_ko.returncode == 0 and "브랜드 커넥트" in _proc_ko.stdout,
+    (_proc_ko.returncode, _proc_ko.stdout[-100:], _proc_ko.stderr[-200:]),
+)
+_proc_bad = _subprocess.run(
+    [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'good\\xff\\xfe bad')"],
+    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+)
+check(
+    "잘못된 바이트도 errors='replace' 로 예외 없이 읽음",
+    _proc_bad.returncode == 0 and "good" in _proc_bad.stdout and "bad" in _proc_bad.stdout,
+    (_proc_bad.returncode, _proc_bad.stdout[-100:]),
+)
+
+_bad_subp = []
+for _py in sorted(Path(bc.ROOT).glob("*.py")):
+    try:
+        _tree = ast.parse(_py.read_text(encoding="utf-8"), filename=str(_py))
+    except Exception as _exc:  # noqa: BLE001
+        _bad_subp.append(f"{_py.name}: parse error {_exc}")
+        continue
+    for _node in ast.walk(_tree):
+        if not isinstance(_node, ast.Call):
+            continue
+        _fn = _node.func
+        if not (
+            isinstance(_fn, ast.Attribute)
+            and _fn.attr in ("run", "Popen", "check_output", "check_call", "call")
+            and isinstance(_fn.value, ast.Name)
+            and _fn.value.id == "subprocess"
+        ):
+            continue
+        _kw = {_k.arg: _k.value for _k in _node.keywords if _k.arg}
+        _uses_text = any(
+            _tk in _kw and isinstance(_kw[_tk], ast.Constant) and _kw[_tk].value is True
+            for _tk in ("text", "universal_newlines")
+        )
+        if _uses_text and not ("encoding" in _kw and "errors" in _kw):
+            _bad_subp.append(f"{_py.name}:{_node.lineno} text=True without encoding/errors")
+check("저장소 모든 subprocess text=True 호출에 encoding·errors 지정", not _bad_subp, _bad_subp)
+
+print("배치 파일 — UTF-8 환경변수 · CDP 대기 · 크롬 선행 실행")
+_sync_bat = (bc.ROOT / "sync_brand_connect.bat").read_text(encoding="ascii")
+_start_all_bat = (bc.ROOT / "start_all.bat").read_text(encoding="ascii")
+check("sync_brand_connect.bat 에 PYTHONUTF8=1", 'set "PYTHONUTF8=1"' in _sync_bat)
+check("sync_brand_connect.bat 에 PYTHONIOENCODING=utf-8", 'set "PYTHONIOENCODING=utf-8"' in _sync_bat)
+check(
+    "sync_brand_connect.bat 이 수동·자동 모두 --wait-cdp 60 을 붙임",
+    'set "WAIT_CDP=60"' in _sync_bat and "--wait-cdp %WAIT_CDP%" in _sync_bat,
+)
+check(
+    "sync_brand_connect.bat 수동 실행 시 크롬(9222)이 없으면 start_chrome_moonikotin.bat 실행",
+    'call "%~dp0start_chrome_moonikotin.bat"' in _sync_bat,
+)
+check(
+    "sync_brand_connect.bat --auto 는 pause 없이 종료",
+    'if defined AUTO exit /b %RC%' in _sync_bat and "\npause\n" in _sync_bat.replace("\r\n", "\n"),
+)
+check("start_all.bat 에 PYTHONUTF8=1", 'set "PYTHONUTF8=1"' in _start_all_bat)
+check(
+    "start_all.bat 이 크롬(9222)을 먼저 띄운 뒤 sync --auto 실행",
+    'start_chrome_moonikotin.bat' in _start_all_bat
+    and 'sync_brand_connect.bat" --auto' in _start_all_bat
+    and _start_all_bat.index('call "%~dp0start_chrome_moonikotin.bat"') < _start_all_bat.index('sync_brand_connect.bat" --auto'),
+)
+_bad_bats = []
+for _bat in sorted(bc.ROOT.glob("*.bat")):
+    _raw = _bat.read_bytes()
+    if any(_b > 127 for _b in _raw) or _raw.replace(b"\r\n", b"").count(b"\n"):
+        _bad_bats.append(_bat.name)
+check("모든 .bat 이 순수 ASCII + CRLF", not _bad_bats, _bad_bats)
+
+print("CDP 응답 판별 (probe_cdp) — 200 이어도 크롬 JSON 이어야 통과")
+
+
+class _HtmlHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"<html>not chrome</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+_srv_html = HTTPServer(("127.0.0.1", 0), _HtmlHandler)
+_html_port = _srv_html.server_address[1]
+threading.Thread(target=_srv_html.serve_forever, daemon=True).start()
+try:
+    _html_url = f"http://127.0.0.1:{_html_port}"
+    check("HTML 200 응답은 probe_cdp 가 None", bc.probe_cdp(_html_url) is None)
+    check("HTML 200 응답은 wait_cdp_ready 도 False", bc.wait_cdp_ready(_html_url, 0) is False)
+finally:
+    _srv_html.shutdown()
+    _srv_html.server_close()
+
+_t_wait = time.time()
+_wait_res = bc.wait_cdp_ready(f"http://127.0.0.1:{_closed_port}", 0.5, interval=0.1)
+check(
+    "wait_cdp_ready 는 timeout 동안 기다렸다 False",
+    _wait_res is False and (time.time() - _t_wait) >= 0.4,
+    (round(time.time() - _t_wait, 2), _wait_res),
+)
+
+print("--wait-cdp 대기 로그 · 안내 메시지")
+_orig_wait_cdp = bc.wait_cdp_ready
+_orig_log_fn = bc.log
+_orig_collect_main = bc.collect_account
+
+
+def _run_main_wait(wait_ready, wait_s):
+    _wlog = []
+    _wcap = []
+
+    def _w_log(msg, level="INFO"):
+        _wlog.append((level, msg))
+
+    def _w_wait(url, timeout_s=0.0, interval=1.0):
+        _wcap.append((url, float(timeout_s)))
+        return wait_ready
+
+    bc.log = _w_log
+    bc.wait_cdp_ready = _w_wait
+    bc.collect_account = lambda acct, cfg: {"account": acct["account"], "status": "ok", "space_id": "1", "sales": {}, "products": {}}
+    try:
+        with tempfile.TemporaryDirectory() as _td:
+            _rc = bc.main(["--no-git", "--no-lock", "--wait-cdp", str(wait_s), "--out", str(Path(_td) / "rep.json")])
+    finally:
+        bc.log = _orig_log_fn
+        bc.wait_cdp_ready = _orig_wait_cdp
+        bc.collect_account = _orig_collect_main
+    return _rc, _wcap, _wlog
+
+
+_rc_to, _cap_to, _log_to = _run_main_wait(False, 7)
+check("--wait-cdp 7 이면 7초로 wait_cdp_ready 호출", _cap_to and _cap_to[0][1] == 7.0, _cap_to)
+check(
+    "시간 초과 시 start_all.bat·start_chrome_moonikotin.bat 안내 WARN",
+    any(lv == "WARN" and "7초 안에 열리지 않았습니다" in m and "start_all.bat" in m and "start_chrome_moonikotin.bat" in m for lv, m in _log_to),
+    _log_to,
+)
+check("대기 시작 로그", any("크롬 CDP 응답 대기 중" in m for _lv, m in _log_to), _log_to)
+_rc_ok, _cap_ok, _log_ok = _run_main_wait(True, 7)
+check("응답 확인 로그", any("크롬 CDP 응답 확인" in m for _lv, m in _log_ok), _log_ok)
+check("응답 확인 시 main 종료 코드 0", _rc_ok == 0, _rc_ok)
+
+print("CDP 연결 실패 안내 — 포트 닫힘 vs 포트 열림(연결 실패)")
+import types  # noqa: E402
+
+_saved_pw_mods = {k: sys.modules.get(k) for k in ("playwright", "playwright.sync_api")}
+
+
+class _FakeChromium:
+    def connect_over_cdp(self, url, timeout=0):
+        raise RuntimeError("browser closed")
+
+
+class _FakePW:
+    chromium = _FakeChromium()
+
+    def start(self):
+        return self
+
+    def stop(self):
+        pass
+
+
+_pw_pkg = types.ModuleType("playwright")
+_pw_pkg.__path__ = []
+_pw_sync = types.ModuleType("playwright.sync_api")
+_pw_sync.sync_playwright = lambda: _FakePW()
+sys.modules["playwright"] = _pw_pkg
+sys.modules["playwright.sync_api"] = _pw_sync
+try:
+    _res_closed = bc.collect_account(
+        {"account": "moonikotin", "brand_connect": True},
+        {"account_ports": {"moonikotin": _closed_port}},
+    )
+    _srv_cdp2 = HTTPServer(("127.0.0.1", 0), _CdpHandler)
+    _cdp2_port = _srv_cdp2.server_address[1]
+    threading.Thread(target=_srv_cdp2.serve_forever, daemon=True).start()
+    try:
+        _res_open = bc.collect_account(
+            {"account": "moonikotin", "brand_connect": True},
+            {"account_ports": {"moonikotin": _cdp2_port}},
+        )
+    finally:
+        _srv_cdp2.shutdown()
+        _srv_cdp2.server_close()
+finally:
+    for _k, _v in _saved_pw_mods.items():
+        if _v is None:
+            sys.modules.pop(_k, None)
+        else:
+            sys.modules[_k] = _v
+check(
+    "포트 닫힘 → cdp_error + start_all.bat · start_chrome_moonikotin.bat 안내",
+    _res_closed.get("status") == "cdp_error"
+    and "디버그 포트가 열려 있지 않습니다" in _res_closed.get("message", "")
+    and "start_all.bat" in _res_closed.get("message", "")
+    and "start_chrome_moonikotin.bat" in _res_closed.get("message", ""),
+    _res_closed,
+)
+check(
+    "포트 열림 + 연결 실패 → 포트는 열려 있지만 연결하지 못했습니다 안내",
+    _res_open.get("status") == "cdp_error" and "포트는 열려 있지만 연결하지 못했습니다" in _res_open.get("message", ""),
+    _res_open,
+)
+
 print(f"\n통과 {ok} / 실패 {fail}")
 sys.exit(1 if fail else 0)

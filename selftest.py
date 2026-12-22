@@ -339,7 +339,8 @@ try:
         "sys.exit(0 if ok else 3)" % acct
     )
     proc = subprocess.run(
-        [sys.executable, "-c", code], cwd=str(runner.ROOT), capture_output=True, text=True, timeout=60
+        [sys.executable, "-c", code], cwd=str(runner.ROOT), capture_output=True,
+        text=True, encoding="utf-8", errors="replace", timeout=60,
     )
     check(
         "다른 프로세스에서도 거부(종료 코드 3)",
@@ -349,7 +350,8 @@ try:
 
     proc2 = subprocess.run(
         [sys.executable, "runner.py", "--watch", "--account", acct, "--no-git"],
-        cwd=str(runner.ROOT), capture_output=True, text=True, timeout=120,
+        cwd=str(runner.ROOT), capture_output=True,
+        text=True, encoding="utf-8", errors="replace", timeout=120,
     )
     check("main() 은 중복 실행이면 ACCOUNT_LOCK_EXIT_CODE 로 종료", proc2.returncode == runner.ACCOUNT_LOCK_EXIT_CODE,
           (proc2.returncode, proc2.stdout[-300:]))
@@ -402,7 +404,8 @@ else:
             "print('acquired' if ok else 'blocked'); sys.exit(0 if ok else 1)"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", code], cwd=str(runner.ROOT), capture_output=True, text=True, timeout=60
+            [sys.executable, "-c", code], cwd=str(runner.ROOT), capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=60,
         )
         check(
             "다른 프로세스는 쓰기 잠금 없이 진행하지 못함",
@@ -455,7 +458,8 @@ else:
             script_path.write_text(script, encoding="utf-8")
             procs = [
                 subprocess.Popen([sys.executable, str(script_path)], cwd=str(runner.ROOT),
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, encoding="utf-8", errors="replace")
                 for _ in range(2)
             ]
             outs = [pr.communicate(timeout=120) for pr in procs]

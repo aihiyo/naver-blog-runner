@@ -1815,10 +1815,20 @@ def collect_account(acct: dict, cfg: dict) -> dict:
             browser = pw.chromium.connect_over_cdp(cdp_url, timeout=15000)
         except Exception as exc:
             out["status"] = "cdp_error"
-            out["message"] = (
-                f"크롬 CDP 연결 실패 ({cdp_url}). start_all.bat 으로 이 계정 크롬 창이 떠 있는지 확인하세요. "
-                f"({type(exc).__name__})"
-            )
+            chrome_bat = f"start_chrome_{account}.bat"
+            if probe_cdp(cdp_url) is None:
+                out["message"] = (
+                    f"크롬 CDP 연결 실패 ({cdp_url}) — 크롬 디버그 포트가 열려 있지 않습니다. "
+                    f"start_all.bat(또는 {chrome_bat})으로 이 계정 크롬 창을 먼저 연 뒤 다시 실행하세요. "
+                    f"({type(exc).__name__})"
+                )
+            else:
+                out["message"] = (
+                    f"크롬 CDP 연결 실패 ({cdp_url}) — 디버그 포트는 열려 있지만 연결하지 못했습니다. "
+                    f"크롬 창을 닫았다가 start_all.bat(또는 {chrome_bat})으로 다시 연 뒤 실행하세요. "
+                    f"({type(exc).__name__}: {exc})"
+                )
+            log(f"[{account}] {out['message']}", "WARN")
             return out
         context = browser.contexts[0] if browser.contexts else browser.new_context()
         page = context.new_page()
@@ -1932,18 +1942,36 @@ def account_cdp_url(account: str, cfg: dict) -> str:
         return f"http://127.0.0.1:{int(port)}"
 
 
+def probe_cdp(cdp_url: str, timeout: float = 1.5) -> dict | None:
+    """크롬 CDP /json/version 이 실제 크롬 응답인지 확인해 JSON(dict)을 돌려준다.
+
+    - 시스템 프록시를 타지 않도록 빈 ProxyHandler 로 연다.
+    - HTTP 200 이어도 /json/version JSON 에 Browser / webSocketDebuggerUrl 이 있어야 크롬으로 본다.
+    - 연결 거부·시간 초과·다른 응답이면 None.
+    """
+    import json as _json
+    import urllib.request
+    url = str(cdp_url).rstrip("/") + "/json/version"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return None
+            body = resp.read(8192)
+        data = _json.loads(body.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    if isinstance(data, dict) and ("Browser" in data or "webSocketDebuggerUrl" in data):
+        return data
+    return None
+
+
 def wait_cdp_ready(cdp_url: str, timeout_s: float = 0.0, interval: float = 1.0) -> bool:
     """크롬 CDP /json/version 이 응답할 때까지 기다린다. timeout_s<=0 이면 즉시 확인만 한다."""
-    import urllib.request
     deadline = time.time() + max(0.0, float(timeout_s))
-    url = str(cdp_url).rstrip("/") + "/json/version"
     while True:
-        try:
-            with urllib.request.urlopen(url, timeout=1.5) as resp:
-                if getattr(resp, "status", 200) == 200:
-                    return True
-        except Exception:
-            pass
+        if probe_cdp(cdp_url) is not None:
+            return True
         if time.time() >= deadline:
             return False
         time.sleep(interval)
@@ -2031,7 +2059,12 @@ def build_report(new_entries: list[dict], previous: dict | None = None) -> dict:
 def _git(args: list[str], timeout: int = 120) -> tuple[int, str]:
     import subprocess
     try:
-        out = subprocess.run(["git", *args], cwd=str(ROOT), capture_output=True, text=True, timeout=timeout)
+        # encoding 을 지정하지 않으면 Windows 로캘(cp949)로 디코딩하다 git 의 UTF-8 한글
+        # 출력(커밋 메시지·파일 이름 등)에서 UnicodeDecodeError 가 난다.
+        out = subprocess.run(
+            ["git", *args], cwd=str(ROOT), capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        )
         return out.returncode, ((out.stdout or "") + (out.stderr or "")).strip()
     except FileNotFoundError:
         return 127, "git 이 설치되어 있지 않습니다."
@@ -2113,7 +2146,7 @@ def parse_args(argv=None):
     )
     ap.add_argument(
         "--wait-cdp", type=float, default=0.0,
-        help="크롬 CDP 포트가 열릴 때까지 기다리는 최대 초 (자동 실행 시 20 권장)",
+        help="크롬 CDP 포트가 열릴 때까지 기다리는 최대 초 (sync_brand_connect.bat 이 자동으로 60초를 붙임)",
     )
     ap.add_argument("--no-lock", action="store_true", help="러너 쓰기 잠금 없이 조회 (테스트용)")
     return ap.parse_args(argv)
@@ -2150,11 +2183,19 @@ def main(argv=None) -> int:
     if use_git:
         git_pull_safe()
 
-    if args.wait_cdp and float(args.wait_cdp) > 0:
+    wait_cdp_s = max(0.0, float(args.wait_cdp or 0.0))
+    if wait_cdp_s > 0:
         for acct in targets:
             url = account_cdp_url(acct["account"], cfg)
-            if not wait_cdp_ready(url, float(args.wait_cdp)):
-                log(f"[{acct['account']}] 크롬 CDP 가 {int(float(args.wait_cdp))}초 안에 열리지 않았습니다 ({url})", "WARN")
+            log(f"[{acct['account']}] 크롬 CDP 응답 대기 중… (최대 {int(wait_cdp_s)}초, {url})")
+            if wait_cdp_ready(url, wait_cdp_s):
+                log(f"[{acct['account']}] 크롬 CDP 응답 확인 ({url})")
+            else:
+                log(
+                    f"[{acct['account']}] 크롬 CDP 가 {int(wait_cdp_s)}초 안에 열리지 않았습니다 ({url}). "
+                    f"start_all.bat(또는 start_chrome_{acct['account']}.bat)으로 크롬 창을 연 뒤 다시 실행해 주세요.",
+                    "WARN",
+                )
 
     # 러너가 원고를 쓰는 중이면 끝날 때까지 기다렸다가 조회한다 (같은 크롬·같은 스택을 함께 씀)
     lock_held = False

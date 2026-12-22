@@ -273,6 +273,19 @@ class CommandTests(unittest.TestCase):
             "--wait-cdp", str(gui_core.BRAND_CONNECT_AUTO_WAIT_CDP),
             "--lock-wait", str(gui_core.BRAND_CONNECT_AUTO_LOCK_WAIT),
         ])
+        self.assertGreaterEqual(gui_core.BRAND_CONNECT_AUTO_WAIT_CDP, 60)
+        manual = gui_core.build_brand_connect_manual_command(sys.executable, Path("/tmp/repo"))
+        self.assertEqual(manual[3:], [
+            "--wait-cdp", str(gui_core.BRAND_CONNECT_MANUAL_WAIT_CDP),
+            "--lock-wait", str(gui_core.BRAND_CONNECT_AUTO_LOCK_WAIT),
+        ])
+        self.assertGreaterEqual(gui_core.BRAND_CONNECT_MANUAL_WAIT_CDP, 60)
+
+    def test_brand_connect_accounts(self):
+        self.assertEqual(gui_core.brand_connect_accounts({"brand_connect_accounts": ["moonikotin"]}), ["moonikotin"])
+        self.assertEqual(gui_core.brand_connect_accounts({}), ["moonikotin"])
+        self.assertEqual(gui_core.brand_connect_accounts({"brand_connect_accounts": [" "]}), ["moonikotin"])
+        self.assertEqual(gui_core.brand_connect_accounts({"brand_connect_accounts": ["pksrh"]}), ["pksrh"])
 
 
 class JobTests(unittest.TestCase):

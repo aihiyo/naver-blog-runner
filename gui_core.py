@@ -323,15 +323,36 @@ def build_brand_connect_command(
     return cmd
 
 
-# 전체 시작 자동 동기화: 크롬 CDP 가 열릴 때까지 최대 20초, 러너 쓰기 잠금은 최대 5분 기다린다.
-BRAND_CONNECT_AUTO_WAIT_CDP = 20
+# 전체 시작 자동 동기화: 크롬 CDP 가 열릴 때까지 최대 60초, 러너 쓰기 잠금은 최대 5분 기다린다.
+BRAND_CONNECT_AUTO_WAIT_CDP = 60
 BRAND_CONNECT_AUTO_LOCK_WAIT = 300
+# 수동 [🛍️ 브랜드 커넥트 동기화] 버튼도 크롬을 먼저 띄우고 CDP 가 열릴 때까지 기다린다.
+BRAND_CONNECT_MANUAL_WAIT_CDP = 60
+
+
+def brand_connect_accounts(cfg: Optional[dict] = None) -> list:
+    """config.json 의 brand_connect_accounts (없으면 기본 moonikotin)."""
+    cfg = cfg or {}
+    names = cfg.get("brand_connect_accounts")
+    if isinstance(names, (list, tuple)):
+        clean = [str(x).strip() for x in names if str(x).strip()]
+        if clean:
+            return clean
+    return [DEFAULT_ACCOUNTS[0]]
 
 
 def build_brand_connect_auto_command(python_exe: str, root_dir: Path) -> list:
     return build_brand_connect_command(
         python_exe, root_dir,
         wait_cdp=BRAND_CONNECT_AUTO_WAIT_CDP,
+        lock_wait=BRAND_CONNECT_AUTO_LOCK_WAIT,
+    )
+
+
+def build_brand_connect_manual_command(python_exe: str, root_dir: Path) -> list:
+    return build_brand_connect_command(
+        python_exe, root_dir,
+        wait_cdp=BRAND_CONNECT_MANUAL_WAIT_CDP,
         lock_wait=BRAND_CONNECT_AUTO_LOCK_WAIT,
     )
 

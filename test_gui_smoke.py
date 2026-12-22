@@ -320,7 +320,9 @@ time.sleep(60)
 '''
 
 FAKE_BRAND_CONNECT_SOURCE = r'''
+import sys
 print("fake brand connect start", flush=False)
+print("args=" + " ".join(sys.argv[1:]), flush=False)
 print("fake brand connect done", flush=False)
 '''
 
@@ -665,6 +667,30 @@ class GuiSmokeTests(unittest.TestCase):
             lambda: (self.pump(), app._batch_busy is False and app.mgr.running_accounts() == [])[1],
             timeout=10.0,
         ), (app._runner_state, app.log_text.content))
+
+    def test_manual_brand_connect_button_opens_chrome_and_waits_cdp(self):
+        app = self.app
+        calls = []
+
+        def fake_launch(account):
+            calls.append(account)
+            return True, f"{account} 크롬 실행 요청"
+
+        app._launch_chrome = fake_launch
+        app.do_brand_connect()
+        self.assertEqual(calls, ["moonikotin"])
+        self.pump()
+        self.assertIn("moonikotin 크롬 실행 요청", app.log_text.content)
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), "fake brand connect done" in app.log_text.content)[1],
+            timeout=8.0,
+        ), app.log_text.content)
+        self.assertIn("브랜드 커넥트 동기화", app.log_text.content)
+        self.assertIn(
+            "args=--wait-cdp %d --lock-wait %d" % (
+                gui_core.BRAND_CONNECT_MANUAL_WAIT_CDP, gui_core.BRAND_CONNECT_AUTO_LOCK_WAIT),
+            app.log_text.content,
+        )
 
     def test_close_confirm_and_shutdown(self):
         app = self.app

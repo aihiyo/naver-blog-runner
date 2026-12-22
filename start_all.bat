@@ -1,6 +1,8 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
 
 echo ==========================================================
 echo   Naver Blog Runner - start all (one click)
@@ -18,7 +20,7 @@ echo   Queue status: Pickle app - Pickle Control Board - Blog tab.
 echo   Brand Connect results: Pickle Control Board - Brand Connect tab.
 echo.
 echo   Brand Connect sync also runs automatically once when you start
-echo   (it waits for any runner that is drafting, then updates
+echo   (it waits up to 60s for Chrome CDP and for any runner that is drafting, then updates
 echo   reports\brand_connect.json and pushes). To run it again, double-click
 echo   sync_brand_connect.bat (uses the same Chromes, 9222 / 9224).
 echo.

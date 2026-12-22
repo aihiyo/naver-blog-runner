@@ -141,8 +141,11 @@ def sleep_ms(ms: int) -> None:
 
 def run_git(args: list[str], timeout: int = 120) -> tuple[int, str]:
     try:
+        # encoding 을 지정하지 않으면 Windows 로캘(cp949)로 디코딩하다 git 의 UTF-8 한글
+        # 출력(커밋 메시지·파일 이름 등)에서 UnicodeDecodeError 가 난다.
         out = subprocess.run(
-            ["git", *args], cwd=str(ROOT), capture_output=True, text=True, timeout=timeout
+            ["git", *args], cwd=str(ROOT), capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout,
         )
         text = (out.stdout or "") + (out.stderr or "")
         return out.returncode, text.strip()

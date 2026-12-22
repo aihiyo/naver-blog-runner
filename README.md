@@ -75,7 +75,7 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 1. `start_chrome_moonikotin.bat` → `moonikotin` 크롬(포트 9222)
 2. `start_chrome_gkwlgh20.bat` → `gkwlgh20` 크롬(포트 9224)
 3. 크롬 디버깅 포트가 열릴 때까지 6초 대기
-4. `start /min "NaverBlogRunner - BrandConnect" cmd /c "sync_brand_connect.bat" --auto` → **브랜드 커넥트 동기화를 한 번 자동 실행**(최소화 창, 끝나면 스스로 닫힘 · `reports/brand_connect.json` 갱신 후 git push, 러너가 글 쓰는 중이면 끝날 때까지 기다렸다 실행)
+4. `start /min "NaverBlogRunner - BrandConnect" cmd /c "sync_brand_connect.bat" --auto` → **브랜드 커넥트 동기화를 한 번 자동 실행**(최소화 창, 끝나면 스스로 닫힘 · `reports/brand_connect.json` 갱신 후 git push, 크롬 CDP 가 열릴 때까지 최대 60초 · 러너가 글 쓰는 중이면 끝날 때까지 기다렸다 실행)
 5. `start /min "NaverBlogRunner - moonikotin" cmd /c run_moonikotin.bat` → **최소화된 채** 백그라운드 실행
 6. `start /min "NaverBlogRunner - gkwlgh20" cmd /c run_gkwlgh20.bat` → 마찬가지
 
@@ -112,13 +112,14 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 ### ⑦ 브랜드 커넥트 실적·추천 상품 조회 — `sync_brand_connect.bat` (시작 시 자동 + 수동)
 
 `start_all.bat`이나 GUI의 **[▶ 전체 시작]** 을 누르면 브랜드 커넥트 동기화가 **자동으로 한 번** 돌아
-`reports/brand_connect.json`을 갱신하고 커밋·푸시합니다. 수동으로 최신화하려면 크롬 두 창(9222 `moonikotin` · 9224 `gkwlgh20`)이
-떠 있는 상태에서 **`sync_brand_connect.bat`을 더블클릭**하세요(또는 GUI의 **[🛍️ 브랜드 커넥트 동기화]**).
-이미 로그인된 그 크롬에 붙어 브랜드 커넥트를 읽어 옵니다.
+`reports/brand_connect.json`을 갱신하고 커밋·푸시합니다. 수동으로 최신화하려면 **`sync_brand_connect.bat`을 더블클릭**하세요(또는 GUI의 **[🛍️ 브랜드 커넥트 동기화]**).
+`moonikotin` 크롬(9222)이 꺼져 있으면 `sync_brand_connect.bat`이 먼저 크롬 창을 띄우고, CDP 포트가 열릴 때까지 최대 60초 기다린 뒤 이미 로그인된 그 크롬에 붙어 브랜드 커넥트를 읽어 옵니다. GUI 버튼도 크롬을 먼저 띄우고 60초까지 기다립니다.
+만약 60초 안에도 CDP 가 열리지 않으면 `[moonikotin] 크롬 CDP 가 60초 안에 열리지 않았습니다 … start_all.bat(또는 start_chrome_moonikotin.bat)…` 안내가 나옵니다.
 
 - **락 안전장치**: 브랜드 커넥트는 러너와 같은 크롬(9222)을 새 탭으로 함께 씁니다. 러너가 에디터에 글을 쓰는 동안(`logs/.runner_write.lock` 보유 중)에는 같은 전역 쓰기 잠금을 존중해 **작성이 끝난 뒤에** 조회합니다(`--lock-wait`, 기본 300초). 그 안에 못 잡으면 조회를 건너뛰고 종료 코드 `3` 으로 끝나며(기존 보고서는 그대로), 러너는 영향을 받지 않습니다. git 커밋·푸시는 `.runner_git.lock`으로 직렬화되고, 원격이 앞서 거부되면 `pull --rebase` 후 한 번 다시 push합니다.
 - 실패(미로그인 `login_required` · CDP 연결 실패 · 네트워크 오류)해도 종료 코드만 0이 아니게 남고 **블로그 원고 작성 러너는 계속 동작**합니다.
-- `--auto` 로 실행하면 `pause` 없이 끝나고 `--wait-cdp 20 --lock-wait 300`이 붙습니다(`start_all.bat`이 이 방식으로 한 번 실행).
+- `--auto` 로 실행하면 `pause` 없이 끝나고 `--wait-cdp 60 --lock-wait 300`이 붙습니다(`start_all.bat`이 이 방식으로 한 번 실행). 수동 더블클릭 때도 `--wait-cdp 60 --lock-wait 300`이 자동으로 붙습니다.
+- **Windows UTF-8 안전장치**: 배치 파일이 `PYTHONUTF8=1` · `PYTHONIOENCODING=utf-8`을 켜고, Python 의 `git` 호출(`brand_connect.py::_git` · `runner.py::run_git`)은 모두 `encoding="utf-8", errors="replace"`로 출력을 읽습니다. 예전처럼 Windows 로캘(cp949)로 한글 git 출력을 디코딩하다 `UnicodeDecodeError: 'cp949' codec can't decode byte 0xeb …` 스레드 예외가 나지 않습니다.
 
 - `brand_connect.py`가 계정별로 스페이스를 자동으로 찾고(알려진 `moonikotin` 스페이스 `1018265485397984` 우선),
   1. **판매 실적** — 최근 업데이트 날짜, 최근 30일 / 전체 누적의 클릭 수 · 주문 건수 · 전환율 · 판매 개수 · 판매 금액 · 예상 수익, 판매 상품 내역
@@ -128,9 +129,9 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
   push가 실패(403 등)하면 콘솔에 `gh auth login` 안내가 나옵니다. 노트북에서 한 번 `gh auth login` → `gh auth setup-git` 후 다시 실행하세요.
 - 폰에서는 **피클 앱 → 📌 피클 컨트롤 보드 → 🛍️ 브랜드 커넥트 탭**에서 계정별 실적과 IT·가전 추천 상품을 그대로 봅니다.
 - 로그인이 풀려 `login_required`가 나오면, 그 계정 크롬 창에서 네이버에 다시 로그인한 뒤 `sync_brand_connect.bat`을 다시 실행하세요.
-- 옵션: `python brand_connect.py --account moonikotin`(한 계정만) · `--no-git`(커밋·푸시 없이 저장만) · `--lock-wait 초`(기본 300) · `--wait-cdp 초`(자동 실행용) · `--no-lock`(잠금 없이, 테스트용)
+- 옵션: `python brand_connect.py --account moonikotin`(한 계정만) · `--no-git`(커밋·푸시 없이 저장만) · `--lock-wait 초`(기본 300) · `--wait-cdp 초`(크롬 CDP 대기, 배치 파일은 60을 붙임) · `--no-lock`(잠금 없이, 테스트용)
 - 종료 코드: `0` 성공 · `1` 조회 실패(미로그인 등) · `3` 다른 러너가 원고 쓰는 중이라 건너뜀
-- 파서·잠금 점검: `python test_brand_connect.py`(브라우저 없이 135항목 — 파서 + 러너 쓰기 잠금 존중·종료 코드·CDP 대기·push 재시도)
+- 파서·잠금 점검: `python test_brand_connect.py`(브라우저 없이 160항목 — 파서 + 러너 쓰기 잠금 존중·종료 코드·CDP 대기·push 재시도·subprocess UTF-8/cp949 방지·배치 점검)
 
 ### ⑧ GUI 프로그램 — `start_gui.bat` (권장)
 
@@ -161,7 +162,7 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 6. 창을 닫을 때 실행 중인 러너가 있으면 확인 후 모두 중지하고 종료합니다. (크롬 창은 그대로 둡니다)
 
 > `gui_core.py` 는 tkinter 없이 동작하는 핵심 로직(CDP 확인, 원고 목록 읽기, subprocess 스트림, 바로가기 스크립트)입니다.
-> 점검: `python test_gui_core.py`(34항목) · `python test_gui_smoke.py`(가짜 tkinter 스모크 12항목)
+> 점검: `python test_gui_core.py`(36항목) · `python test_gui_smoke.py`(가짜 tkinter 스모크 14항목)
 
 ---
 
@@ -259,6 +260,8 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 | `login_required` | 열린 크롬 창에서 네이버 로그인 후 다시 실행. (로그인만 하면 같은 작업을 이어서 처리합니다) |
 | 발행 버튼을 찾지 못함 | 네이버가 에디터를 개편했을 수 있습니다. `jobs/results/`의 png를 보고 알려주면 선택자를 고쳐 드립니다. |
 | 이미지가 안 들어감 | 사진 버튼 이름이 바뀌었을 수 있습니다. 같은 방식으로 png 확인. |
+| `UnicodeDecodeError: 'cp949' codec can't decode byte 0xeb …` (스레드 `_readerthread`) | 2026-12-22 수정: `brand_connect.py::_git` · `runner.py::run_git` 가 `encoding="utf-8", errors="replace"`로 git 출력을 읽고, 배치 파일이 `PYTHONUTF8=1`·`PYTHONIOENCODING=utf-8`을 켭니다. 수정 전 코드로 만든 창이 남아 있으면 `git pull` 후 다시 실행하세요. |
+| `cdp_error — 크롬 CDP 연결 실패 (http://127.0.0.1:9222)` | `sync_brand_connect.bat` 수동 더블클릭은 이제 크롬(9222)이 꺼져 있으면 `start_chrome_moonikotin.bat`을 먼저 띄우고 CDP 를 최대 60초 기다립니다. 60초 안에도 안 열리면 `start_all.bat`으로 크롬 창을 확인·로그인한 뒤 다시 실행하세요. |
 | git push 실패 | 결과 파일은 로컬에 남아 있으니 작업에는 지장이 없습니다. 미니 PC에서 `gh auth login` 한 번. |
 
 `--dry-run`으로 브라우저 없이 작업 JSON만 확인할 수 있고,
@@ -267,7 +270,7 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 
 브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(123항목).
 표 블록(칸 입력·행 추가·탈출 확인)은 브라우저 없이 흉내 낸 점검을 따로 돌립니다: `python test_table_logic.py`(13항목).
-GUI 점검: `python test_gui_core.py`(34항목) · `python test_gui_smoke.py`(12항목).
+GUI 점검: `python test_gui_core.py`(36항목) · `python test_gui_smoke.py`(14항목).
 
 ---
 

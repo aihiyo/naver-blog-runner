@@ -1001,7 +1001,17 @@ class RunnerGuiApp:
         self.mgr.run_oneshot("git_pull", cmd, label="새 원고 받기 (git pull)")
 
     def do_brand_connect(self) -> None:
-        cmd = gui_core.build_brand_connect_command(self.mgr.python_exe, self.root_dir)
+        if self.mgr.is_oneshot_running("brand_connect"):
+            self._system_log("브랜드 커넥트 동기화가 이미 진행 중입니다.")
+            return
+        # 수동 버튼도 크롬(9222)이 꺼져 있으면 먼저 띄우고, brand_connect.py 가 CDP 를 기다리게 한다.
+        acct = gui_core.brand_connect_accounts(self.cfg)[0]
+        try:
+            ok, msg = self._launch_chrome(acct)
+            self._emit_system(msg, "INFO" if ok else "WARN")
+        except Exception as exc:
+            self._emit_system(f"{acct} 크롬 실행 오류: {type(exc).__name__}: {exc}", "WARN")
+        cmd = gui_core.build_brand_connect_manual_command(self.mgr.python_exe, self.root_dir)
         self.mgr.run_oneshot("brand_connect", cmd, label="브랜드 커넥트 동기화")
 
     def _start_brand_connect_auto(self) -> bool:
