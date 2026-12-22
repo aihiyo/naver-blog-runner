@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-22-gkwlgh20-samsung-bespoke-ai-steam-ultra-v1",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-22T09:07:49",
+  "finishedAt": "2026-12-22T09:09:17",
+  "url": "",
+  "warnings": [
+    "쇼핑커넥트 링크 자동 발급 실패: 검색어 '삼성 비스포크 AI 스팀 울트라 올인원 로봇청소기' 결과에서 같은 상품을 고르지 못했습니다. (후보: 삼성 2026 신제품 비스포크 AI 스팀 울, 삼성 2026 신제품 비스포크 AI 스팀 울)"
+  ],
+  "affiliate": {
+    "status": "failed",
+    "url": "",
+    "source": "",
+    "message": "검색어 '삼성 비스포크 AI 스팀 울트라 올인원 로봇청소기' 결과에서 같은 상품을 고르지 못했습니다. (후보: 삼성 2026 신제품 비스포크 AI 스팀 울, 삼성 2026 신제품 비스포크 AI 스팀 울)",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#삼성로봇청소기",
+    "#비스포크AI스팀울트라",
+    "#VR90F01AAG",
+    "#물걸레로봇청소기",
+    "#스팀살균",
+    "#쇼핑커넥트"
+  ]
+}
