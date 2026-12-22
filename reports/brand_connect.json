@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-22T09:02:38+09:00",
+  "generated_at": "2026-12-22T09:02:46+09:00",
   "generated_at_label": "2026-12-22 09:02",
   "source": "naver-blog-runner/brand_connect.py",
   "accounts": [
@@ -11,7 +11,7 @@
       "message": "크롬 CDP 연결 실패 (http://127.0.0.1:9222). start_all.bat 으로 이 계정 크롬 창이 떠 있는지 확인하세요. (Error)",
       "space_id": "1018265485397984",
       "space_url": "",
-      "fetched_at": "2026-12-22T09:02:34+09:00",
+      "fetched_at": "2026-12-22T09:02:45+09:00",
       "sales": {
         "latest_update": "",
         "recent_30d": {},
