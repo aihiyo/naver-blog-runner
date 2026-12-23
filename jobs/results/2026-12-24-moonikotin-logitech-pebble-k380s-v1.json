@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-24-moonikotin-logitech-pebble-k380s-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-24T08:29:42",
+  "finishedAt": "2026-12-24T08:31:12",
+  "url": "",
+  "warnings": [
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/GuCqS8e1"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/GuCqS8e1",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#로지텍K380s",
+    "#페블2키보드",
+    "#블루투스키보드",
+    "#무선키보드",
+    "#저소음키보드",
+    "#쇼핑커넥트"
+  ]
+}
