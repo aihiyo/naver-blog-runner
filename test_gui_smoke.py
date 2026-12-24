@@ -1031,5 +1031,100 @@ class YoutubeTabSmokeTests(unittest.TestCase):
         self.assertEqual(app.yt_results_tree._tags["failed"]["foreground"], app.colors["danger"])
 
 
+    # ---- 짤좀봐(9228) 두 번째 프로필 블록
+
+    def test_jjaljom_profile_block_visible_and_cdp_event(self):
+        app = self.app
+        self.assertEqual(app.yt2_cdp_text.options["text"], "확인 중... (CDP 9228)")
+        self.assertIn("9228", app.yt2_chrome_btn.options["text"])
+        self.assertIn("짤좀봐", app.yt2_upload_btn.options["text"])
+        self.assertEqual(app.yt2_profile_count_label.options["text"], "대기 0건")
+        self.assertEqual(app.yt_profile_count_label.options["text"], "대기 1건")
+        self.assertEqual(app.yt2_chrome_btn.options["state"], "normal")
+        self.assertEqual(app.yt2_check_btn.options["state"], "normal")
+        self.assertEqual(app.yt2_upload_btn.options["state"], "normal")
+        self.assertEqual(app.yt2_stop_btn.options["state"], "disabled")
+        app._emit("yt2_cdp", up=True)
+        self.pump()
+        self.assertEqual(app.yt2_cdp_text.options["text"], "실행 중 (CDP 9228)")
+        # 기본 프로필 상태는 서로 섞이지 않는다
+        self.assertEqual(app.yt_cdp_text.options["text"], "확인 중... (CDP 9226)")
+        app._emit("yt2_cdp", up=False)
+        self.pump()
+        self.assertEqual(app.yt2_cdp_text.options["text"], "미실행 (CDP 9228)")
+
+    def test_jjaljom_open_chrome_passes_jjaljom_profile(self):
+        app = self.app
+        calls = []
+
+        def fake_open(yt_dir, cfg=None, **kw):
+            calls.append(kw.get("profile"))
+            return True, "유튜브 크롬(짤좀봐) 실행 중... (start_chrome_jjaljom.bat, CDP 9228)"
+
+        gui_core.open_youtube_chrome = fake_open
+        gui_core.check_cdp = lambda port, **k: True
+        app.do_yt2_open_chrome()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), app._yt2_cdp is True and "9228" in app.log_text.content)[1],
+            timeout=5.0,
+        ), app.log_text.content)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["key"], "jjaljom")
+        self.assertEqual(calls[0]["port"], 9228)
+        self.assertEqual(app.yt2_cdp_text.options["text"], "실행 중 (CDP 9228)")
+
+    def test_jjaljom_check_uses_profile_flag(self):
+        app = self.app
+        gui_core.check_cdp = lambda port, **k: True
+        app.do_yt2_check()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     "fake youtube check ok" in app.log_text.content
+                     and app.yt2_check_btn.options["state"] == "normal"
+                     and "로그인/채널 확인 OK" in app.log_text.content)[1],
+            timeout=8.0,
+        ), app.log_text.content)
+        self.assertIn("args=--profile jjaljom --check", app.log_text.content)
+        self.assertEqual(app.yt_upload_btn.options["state"], "normal")
+        self.assertEqual(app.yt2_stop_btn.options["state"], "disabled")
+
+    def test_jjaljom_upload_chain_uses_profile_flag_and_stop(self):
+        app = self.app
+        app.do_yt2_upload()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     "fake youtube git pull ok" in app.log_text.content
+                     and "fake youtube upload sleeping" in app.log_text.content)[1],
+            timeout=10.0,
+        ), app.log_text.content)
+        content = app.log_text.content
+        self.assertIn("args=--profile jjaljom", content)
+        self.assertEqual(app.yt2_upload_btn.options["state"], "disabled")
+        self.assertEqual(app.yt2_stop_btn.options["state"], "normal")
+        # 짤좀봐 업로드 중에는 기본 프로필 업로드도 막힌다 (러너 단일 잠금)
+        self.assertEqual(app.yt_upload_btn.options["state"], "disabled")
+        app.do_yt2_stop()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     app.yt2_upload_btn.options["state"] == "normal"
+                     and app.yt2_stop_btn.options["state"] == "disabled"
+                     and "유튜브 업로드를 중지했습니다" in app.log_text.content)[1],
+            timeout=10.0,
+        ), (app.yt2_upload_btn.options, app.log_text.content))
+        self.assertEqual(app.yt_upload_btn.options["state"], "normal")
+
+    def test_jjaljom_pending_counted_in_jjaljom_block(self):
+        app = self.app
+        make_job(self.yt_dir / "jobs" / "pending" / "2026-12-25-lightning-zigzag-30s.json", {
+            "id": "2026-12-25-lightning-zigzag-30s", "title": "번개 지그재그",
+            "visibility": "public", "profile": "jjaljom", "cdp_port": 9228,
+            "expected_channel_contains": ["짤좀봐"],
+        }, mtime=6000)
+        self.assertTrue(app.refresh_youtube(force=True))
+        self.assertEqual(app.yt2_profile_count_label.options["text"], "대기 1건")
+        self.assertEqual(app.yt_profile_count_label.options["text"], "대기 1건")
+        self.assertEqual(app.yt_counts_label.options["text"], "대기 2건 · 완료 1건 · 실패 1건")
+        self.assertIn("🎬 유튜브 (2)", app.notebook.tabs[3][1])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

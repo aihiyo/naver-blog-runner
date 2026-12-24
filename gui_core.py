@@ -46,8 +46,30 @@ SOURCE_YOUTUBE = "유튜브"
 YOUTUBE_TAB_LABEL = "🎬 유튜브"
 YOUTUBE_DEFAULT_DIRNAME = "youtube-uploader"
 YOUTUBE_DEFAULT_PORT = 9226
+YOUTUBE_ALT_PROFILE_KEY = "jjaljom"
+YOUTUBE_ALT_PORT = 9228
 YOUTUBE_DEFAULT_STUDIO_URL = "https://studio.youtube.com"
 YOUTUBE_DEFAULT_PROFILE = r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_profile"
+YOUTUBE_ALT_PROFILE = r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_jjaljom_profile"
+# 채널 프로필 기본값 — youtube-uploader/config.json 의 channels(map)가 있으면 그 값을 우선한다.
+YOUTUBE_PROFILE_DEFAULTS = (
+    {
+        "key": "maum", "label": "마음대로원하는대로", "port": YOUTUBE_DEFAULT_PORT,
+        "debug_url": f"http://127.0.0.1:{YOUTUBE_DEFAULT_PORT}",
+        "chrome_profile_dir": YOUTUBE_DEFAULT_PROFILE,
+        "start_chrome_bat": "start_chrome_youtube.bat",
+        "account_email_hint": "futurelinkha@gmail.com",
+        "expected_channel": ["마음대로원하는대로"], "expected_account": "futurelinkha",
+    },
+    {
+        "key": YOUTUBE_ALT_PROFILE_KEY, "label": "짤좀봐", "port": YOUTUBE_ALT_PORT,
+        "debug_url": f"http://127.0.0.1:{YOUTUBE_ALT_PORT}",
+        "chrome_profile_dir": YOUTUBE_ALT_PROFILE,
+        "start_chrome_bat": "start_chrome_jjaljom.bat",
+        "account_email_hint": "gkwlgh2024@gmail.com",
+        "expected_channel": ["짤좀봐"], "expected_account": "gkwlgh2024",
+    },
+)
 GUI_CONFIG_NAME = "gui_config.json"
 
 # youtube_runner.py 종료 코드 (러너와 맞춘 값)
@@ -1107,6 +1129,7 @@ class YoutubeJobEntry:
     time_label: str
     updated_ts: float = 0.0
     ok: bool = True
+    profile: str = ""
 
 
 @dataclass
@@ -1121,6 +1144,7 @@ class YoutubeResultEntry:
     title: str
     time_label: str
     updated_ts: float = 0.0
+    profile: str = ""
 
 
 @dataclass
@@ -1227,6 +1251,144 @@ def youtube_profile_dir(cfg: Optional[Mapping] = None, env: Optional[Mapping[str
     return _expand_profile_path(str(raw), env)
 
 
+def youtube_profiles(yt_dir=None, cfg: Optional[Mapping] = None, env: Optional[Mapping[str, str]] = None) -> list:
+    """🎬 유튜브 탭에 나란히 보여줄 채널 프로필 목록 (기본 maum → jjaljom 순).
+
+    youtube-uploader/config.json 의 channels 가 있으면 그 값을 쓰고, 없거나 옛 형식이면
+    내장 기본값(9226 chrome_youtube_profile / 9228 chrome_youtube_jjaljom_profile)으로 채운다.
+    """
+    ycfg = dict(cfg) if isinstance(cfg, Mapping) else read_youtube_config(yt_dir)
+    raw_channels = ycfg.get("channels") if isinstance(ycfg.get("channels"), Mapping) else {}
+    default_key = str(ycfg.get("default_profile") or YOUTUBE_PROFILE_DEFAULTS[0]["key"]).strip().lower()
+    default_key = default_key or YOUTUBE_PROFILE_DEFAULTS[0]["key"]
+
+    entries: list = []
+    seen: set = set()
+    for base in YOUTUBE_PROFILE_DEFAULTS:
+        key = base["key"]
+        entry = dict(base)
+        over = raw_channels.get(key)
+        if isinstance(over, Mapping):
+            entry.update({k: v for k, v in over.items() if v is not None})
+        entries.append(entry)
+        seen.add(key)
+    for k, over in raw_channels.items():
+        key = str(k).strip().lower()
+        if not key or key in seen or not isinstance(over, Mapping):
+            continue
+        entry = dict(YOUTUBE_PROFILE_DEFAULTS[0])
+        entry.pop("port", None)
+        entry["debug_url"] = ""
+        entry["label"] = key
+        entry["expected_channel"] = []
+        entry.update({kk: v for kk, v in over.items() if v is not None})
+        entry["key"] = key
+        entries.append(entry)
+        seen.add(key)
+
+    # 옛 형식(채널 맵 없음): 기본 프로필은 최상위 chrome_debug_url · chrome_profile_dir 를 따른다.
+    if not raw_channels:
+        for entry in entries:
+            if entry["key"] == default_key:
+                if ycfg.get("chrome_debug_url"):
+                    entry["debug_url"] = str(ycfg["chrome_debug_url"])
+                    entry.pop("port", None)
+                if ycfg.get("chrome_profile_dir"):
+                    entry["chrome_profile_dir"] = str(ycfg["chrome_profile_dir"])
+                if ycfg.get("account_email_hint"):
+                    entry["account_email_hint"] = str(ycfg["account_email_hint"])
+
+    out: list = []
+    for entry in entries:
+        debug_url = str(entry.get("debug_url") or entry.get("chrome_debug_url") or "").strip()
+        port_i = 0
+        port_raw = entry.get("port")
+        if isinstance(port_raw, int) and not isinstance(port_raw, bool) and port_raw > 0:
+            port_i = int(port_raw)
+        if not port_i:
+            m = re.search(r":(\d+)", debug_url)
+            if m:
+                try:
+                    port_i = int(m.group(1))
+                except ValueError:
+                    port_i = 0
+        if not port_i:
+            port_i = YOUTUBE_DEFAULT_PORT
+        if not debug_url:
+            debug_url = f"http://127.0.0.1:{port_i}"
+        raw_dir = str(entry.get("chrome_profile_dir") or YOUTUBE_DEFAULT_PROFILE)
+        expected_raw = entry.get("expected_channel")
+        if expected_raw is None:
+            expected_raw = entry.get("expected_channel_contains")
+        if isinstance(expected_raw, str):
+            expected_list = [expected_raw.strip()] if expected_raw.strip() else []
+        elif isinstance(expected_raw, (list, tuple)):
+            expected_list = [str(x).strip() for x in expected_raw if str(x).strip()]
+        else:
+            expected_list = []
+        prof_cfg = dict(ycfg)
+        prof_cfg["chrome_debug_url"] = debug_url
+        prof_cfg["chrome_profile_dir"] = raw_dir
+        if entry.get("account_email_hint"):
+            prof_cfg["account_email_hint"] = str(entry["account_email_hint"])
+        out.append({
+            "key": str(entry.get("key") or ""),
+            "label": str(entry.get("label") or (expected_list[0] if expected_list else entry.get("key") or "")),
+            "port": port_i,
+            "debug_url": debug_url,
+            "chrome_profile_dir": raw_dir,
+            "profile_dir": _expand_profile_path(raw_dir, env),
+            "start_chrome_bat": str(entry.get("start_chrome_bat") or "start_chrome_youtube.bat"),
+            "account_hint": str(entry.get("account_email_hint") or ""),
+            "expected_channel": "·".join(expected_list) or "-",
+            "expected_channel_list": expected_list,
+            "expected_account": str(entry.get("expected_account") or "").strip(),
+            "is_default": str(entry.get("key") or "") == default_key,
+            "config": prof_cfg,
+        })
+    out.sort(key=lambda p: 0 if p["is_default"] else 1)
+    if out and not any(p["is_default"] for p in out):
+        out[0]["is_default"] = True
+    return out
+
+
+def youtube_default_profile(profiles) -> Optional[dict]:
+    for p in profiles or []:
+        if isinstance(p, Mapping) and p.get("is_default"):
+            return dict(p)
+    return dict(profiles[0]) if profiles else None
+
+
+def youtube_alt_profile(profiles) -> Optional[dict]:
+    """짤좀봐(jjaljom) 프로필 — 없으면 기본을 뺀 첫 번째 프로필."""
+    profs = list(profiles or [])
+    for p in profs:
+        if isinstance(p, Mapping) and p.get("key") == YOUTUBE_ALT_PROFILE_KEY:
+            return dict(p)
+    for p in profs:
+        if isinstance(p, Mapping) and not p.get("is_default"):
+            return dict(p)
+    return None
+
+
+def youtube_job_profile_key(job, profiles=None) -> str:
+    """작업 JSON 이 향하는 프로필 key (profile 또는 cdp_port, 없으면 기본 프로필)."""
+    profs = list(profiles) if profiles else youtube_profiles()
+    default_key = next((p["key"] for p in profs if p.get("is_default")), YOUTUBE_PROFILE_DEFAULTS[0]["key"])
+    if not isinstance(job, Mapping):
+        return default_key
+    name = job.get("profile")
+    if isinstance(name, str) and name.strip():
+        key = name.strip().lower()
+        return default_key if key == "default" else key
+    port = job.get("cdp_port")
+    if isinstance(port, int) and not isinstance(port, bool):
+        for p in profs:
+            if p.get("port") == port:
+                return p["key"]
+    return default_key
+
+
 def youtube_visibility_label(value) -> str:
     key = str(value or "").strip().lower()
     return YOUTUBE_VISIBILITY_LABELS.get(key, str(value or "-"))
@@ -1271,6 +1433,8 @@ def collect_youtube_jobs(yt_dir, max_results: int = 20) -> YoutubeCollection:
 
     collection.done_count = len(_list_json(jobs_dir / "done"))
     collection.failed_count = len(_list_json(jobs_dir / "failed"))
+    profiles = youtube_profiles(yt, read_youtube_config(yt))
+    default_profile_key = next((p["key"] for p in profiles if p.get("is_default")), YOUTUBE_PROFILE_DEFAULTS[0]["key"])
 
     for path in _list_json(pending_dir):
         try:
@@ -1300,6 +1464,7 @@ def collect_youtube_jobs(yt_dir, max_results: int = 20) -> YoutubeCollection:
                 expected_channel=_expected_channel_text(job.get("expected_channel_contains")),
                 visibility=visibility, visibility_label=youtube_visibility_label(visibility),
                 time_label=_fmt_mtime(mtime), updated_ts=mtime, ok=True,
+                profile=youtube_job_profile_key(job, profiles),
             )
         )
     collection.pending.sort(key=lambda e: (-e.updated_ts, e.filename))
@@ -1341,6 +1506,7 @@ def collect_youtube_jobs(yt_dir, max_results: int = 20) -> YoutubeCollection:
                 url=str(res.get("url") or "").strip(), error=err_text[:160],
                 title=str(res.get("title") or res.get("id") or path.stem).strip(),
                 time_label=time_label, updated_ts=finished_ts if finished_ts is not None else mtime,
+                profile=str(res.get("profile") or "").strip().lower(),
             )
         )
     entries.sort(key=lambda e: (-e.updated_ts, e.filename))
@@ -1381,13 +1547,31 @@ def build_youtube_command(python_exe: str, yt_dir, args=()) -> list:
     return [str(python_exe), "-u", str(Path(yt_dir) / "youtube_runner.py"), *[str(a) for a in args]]
 
 
-def build_youtube_upload_command(python_exe: str, yt_dir) -> list:
+def _youtube_profile_flag_args(profile) -> list:
+    """비기본 프로필이면 ['--profile', key]. 기본 프로필(None·'default'·maum)은 예전처럼 인자 없음."""
+    if not profile:
+        return []
+    if isinstance(profile, str):
+        key = profile.strip().lower()
+        if key in ("", "default", YOUTUBE_PROFILE_DEFAULTS[0]["key"]):
+            return []
+        return ["--profile", key]
+    if isinstance(profile, Mapping):
+        if profile.get("is_default"):
+            return []
+        key = str(profile.get("key") or profile.get("name") or "").strip().lower()
+        return ["--profile", key] if key else []
+    return []
+
+
+def build_youtube_upload_command(python_exe: str, yt_dir, profile=None) -> list:
     # youtube_runner.py 는 그대로 실행되고 자체적으로 git pull → 업로드 → 결과 push 를 한다.
-    return build_youtube_command(python_exe, yt_dir, [])
+    # 비기본 프로필(짤좀봐)은 --profile jjaljom 으로 그 프로필 작업만 처리한다.
+    return build_youtube_command(python_exe, yt_dir, _youtube_profile_flag_args(profile))
 
 
-def build_youtube_check_command(python_exe: str, yt_dir) -> list:
-    return build_youtube_command(python_exe, yt_dir, ["--check"])
+def build_youtube_check_command(python_exe: str, yt_dir, profile=None) -> list:
+    return build_youtube_command(python_exe, yt_dir, [*_youtube_profile_flag_args(profile), "--check"])
 
 
 def build_youtube_git_pull_command(python_exe: str) -> list:
@@ -1404,19 +1588,37 @@ def open_youtube_chrome(
     platform_name: Optional[str] = None,
     exists: Optional[Callable[[str], bool]] = None,
     cdp_checker: Optional[Callable[[int], bool]] = None,
+    profile=None,
 ) -> tuple:
-    """유튜브 전용 크롬(CDP 9226)을 띄운다. Windows 에서는 start_chrome_youtube.bat 을 먼저 쓴다."""
+    """유튜브 전용 크롬을 띄운다. Windows 에서는 프로필별 start_chrome_*.bat 을 먼저 쓴다.
+
+    profile 이 없으면 기존 동작 그대로(CDP 9226 · start_chrome_youtube.bat).
+    profile 을 주면(프로필 dict 또는 key) 그 프로필의 포트·폴더·전용 bat 으로 띄운다.
+    """
     yt = Path(yt_dir) if yt_dir else None
     if not is_youtube_dir(yt):
         return False, "youtube-uploader 폴더를 찾지 못했습니다 — [폴더 선택]으로 지정하세요."
-    ycfg = cfg if cfg is not None else read_youtube_config(yt)
-    port = youtube_port(yt, ycfg)
+    base_cfg = cfg if cfg is not None else read_youtube_config(yt)
+    prof = None
+    if profile is not None:
+        if isinstance(profile, Mapping):
+            prof = dict(profile)
+        else:
+            cands = youtube_profiles(yt, base_cfg, env=env)
+            key = str(profile).strip().lower()
+            prof = next((p for p in cands if p["key"] == key), None)
+            if prof is None:
+                return False, f"알 수 없는 유튜브 프로필: {profile}"
+    ycfg = prof.get("config") if prof and isinstance(prof.get("config"), Mapping) else base_cfg
+    port = int(prof["port"]) if prof else youtube_port(yt, ycfg)
+    who = f"({prof['label']})" if prof and not prof.get("is_default") else ""
     check = cdp_checker or check_cdp
     if check(port):
-        return True, f"유튜브 크롬은 이미 실행 중입니다 (CDP {port})."
+        return True, f"유튜브 크롬{who}은 이미 실행 중입니다 (CDP {port})."
     plat = platform_name or os.name
     is_file = exists or os.path.isfile
-    bat = yt / "start_chrome_youtube.bat"
+    bat_name = (prof or {}).get("start_chrome_bat") or "start_chrome_youtube.bat"
+    bat = yt / bat_name
     launcher = popen or subprocess.Popen
     if plat == "nt" and is_file(str(bat)):
         cmd = ["cmd", "/c", str(bat)]
@@ -1429,17 +1631,17 @@ def open_youtube_chrome(
             launcher(cmd, **kwargs)
         except Exception as exc:
             return False, f"유튜브 크롬 실행 실패: {type(exc).__name__}: {exc}"
-        return True, f"유튜브 크롬 실행 중... (start_chrome_youtube.bat, CDP {port})"
+        return True, f"유튜브 크롬{who} 실행 중... ({bat.name}, CDP {port})"
     chrome = find_chrome_exe(env, exists=exists)
     if not chrome:
         return False, "Chrome 실행 파일을 찾지 못했습니다. Google Chrome 설치 또는 PATH를 확인하세요."
-    profile = youtube_profile_dir(ycfg, env)
+    profile_dir = (prof or {}).get("profile_dir") or youtube_profile_dir(ycfg, env)
     try:
-        Path(profile).mkdir(parents=True, exist_ok=True)
+        Path(profile_dir).mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
     studio = str(ycfg.get("studio_url") or YOUTUBE_DEFAULT_STUDIO_URL)
-    cmd = build_chrome_command(chrome, port, profile, start_url=studio)
+    cmd = build_chrome_command(chrome, port, profile_dir, start_url=studio)
     kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if plat == "nt":
         kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -1450,7 +1652,7 @@ def open_youtube_chrome(
         launcher(cmd, **kwargs)
     except Exception as exc:
         return False, f"유튜브 크롬 실행 실패: {type(exc).__name__}: {exc}"
-    return True, f"유튜브 크롬 실행 중... (CDP {port}, 프로필 {profile})"
+    return True, f"유튜브 크롬{who} 실행 중... (CDP {port}, 프로필 {profile_dir})"
 
 
 def open_folder(path, runner: Optional[Callable] = None, platform_name: Optional[str] = None, exists: Optional[Callable] = None) -> tuple:

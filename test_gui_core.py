@@ -1052,5 +1052,178 @@ class ProcessManagerYoutubeTests(unittest.TestCase):
         self.assertFalse(mgr.stop_oneshot("yt_upload"))
 
 
+class YoutubeProfileCoreTests(unittest.TestCase):
+    """9226(maum · 마음대로원하는대로) / 9228(jjaljom · 짤좀봐) 프로필 인식·명령·크롬 열기."""
+
+    def test_youtube_profiles_defaults_without_channels_map(self):
+        profiles = gui_core.youtube_profiles(Path("/tmp/nothing-here"), {})
+        self.assertEqual([p["key"] for p in profiles], ["maum", "jjaljom"])
+        self.assertEqual(profiles[0]["port"], 9226)
+        self.assertEqual(profiles[1]["port"], 9228)
+        self.assertTrue(profiles[0]["is_default"])
+        self.assertFalse(profiles[1]["is_default"])
+        self.assertEqual(profiles[0]["label"], "마음대로원하는대로")
+        self.assertEqual(profiles[1]["label"], "짤좀봐")
+        self.assertEqual(profiles[1]["start_chrome_bat"], "start_chrome_jjaljom.bat")
+        self.assertIn("chrome_youtube_jjaljom_profile", profiles[1]["chrome_profile_dir"])
+        self.assertEqual(profiles[1]["expected_channel"], "짤좀봐")
+        self.assertEqual(profiles[1]["account_hint"], "gkwlgh2024@gmail.com")
+        self.assertIs(gui_core.youtube_default_profile(profiles)["key"], "maum")
+        self.assertEqual(gui_core.youtube_alt_profile(profiles)["key"], "jjaljom")
+
+    def test_youtube_profiles_legacy_top_level_values_apply_to_default(self):
+        cfg = {
+            "chrome_debug_url": "http://127.0.0.1:9333",
+            "chrome_profile_dir": r"D:\yt-profile",
+        }
+        profiles = gui_core.youtube_profiles(None, cfg)
+        self.assertEqual(profiles[0]["port"], 9333)
+        self.assertEqual(profiles[0]["chrome_profile_dir"], r"D:\yt-profile")
+        self.assertEqual(profiles[1]["port"], 9228)
+
+    def test_youtube_profiles_reads_channels_from_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            cfg_path = yt / "config.json"
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg["default_profile"] = "maum"
+            cfg["channels"] = {
+                "maum": {
+                    "label": "마음대로원하는대로", "port": 9226,
+                    "chrome_debug_url": "http://127.0.0.1:9226",
+                    "chrome_profile_dir": r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_profile",
+                    "start_chrome_bat": "start_chrome_youtube.bat",
+                    "account_email_hint": "futurelinkha@gmail.com",
+                    "expected_channel": ["마음대로원하는대로"],
+                },
+                "jjaljom": {
+                    "label": "짤좀봐", "port": 9228,
+                    "chrome_debug_url": "http://127.0.0.1:9228",
+                    "chrome_profile_dir": r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_jjaljom_profile",
+                    "start_chrome_bat": "start_chrome_jjaljom.bat",
+                    "account_email_hint": "gkwlgh2024@gmail.com",
+                    "expected_channel": ["짤좀봐"],
+                },
+            }
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            ycfg = gui_core.read_youtube_config(yt)
+            profiles = gui_core.youtube_profiles(yt, ycfg)
+            self.assertEqual(len(profiles), 2)
+            self.assertEqual(profiles[0]["port"], 9226)
+            self.assertEqual(profiles[1]["port"], 9228)
+            self.assertEqual(profiles[1]["debug_url"], "http://127.0.0.1:9228")
+            self.assertEqual(profiles[1]["expected_channel"], "짤좀봐")
+            self.assertEqual(profiles[1]["config"]["chrome_debug_url"], "http://127.0.0.1:9228")
+
+    def test_youtube_commands_profile_flags(self):
+        yt = Path("/tmp/youtube-uploader")
+        base = [sys.executable, "-u", str(yt / "youtube_runner.py")]
+        self.assertEqual(gui_core.build_youtube_upload_command(sys.executable, yt), base)
+        self.assertEqual(gui_core.build_youtube_upload_command(sys.executable, yt, "maum"), base)
+        self.assertEqual(gui_core.build_youtube_upload_command(sys.executable, yt, "jjaljom"), base + ["--profile", "jjaljom"])
+        self.assertEqual(gui_core.build_youtube_check_command(sys.executable, yt), base + ["--check"])
+        self.assertEqual(
+            gui_core.build_youtube_check_command(sys.executable, yt, "jjaljom"),
+            base + ["--profile", "jjaljom", "--check"],
+        )
+        alt = gui_core.youtube_alt_profile(gui_core.youtube_profiles(yt, {}))
+        self.assertEqual(
+            gui_core.build_youtube_upload_command(sys.executable, yt, alt), base + ["--profile", "jjaljom"],
+        )
+        default = gui_core.youtube_default_profile(gui_core.youtube_profiles(yt, {}))
+        self.assertEqual(gui_core.build_youtube_upload_command(sys.executable, yt, default), base)
+
+    def test_open_youtube_chrome_profile_uses_jjaljom_bat_and_port(self):
+        launched = {}
+
+        def fake_popen(cmd, **kw):
+            launched["cmd"] = cmd
+            launched["kw"] = kw
+            return SimpleNamespace(pid=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            bat = yt / "start_chrome_jjaljom.bat"
+            bat.write_text("@echo off\n", encoding="utf-8")
+            alt = gui_core.youtube_alt_profile(gui_core.youtube_profiles(yt, gui_core.read_youtube_config(yt)))
+            ports = []
+            ok, msg = gui_core.open_youtube_chrome(
+                yt, popen=fake_popen, platform_name="nt",
+                exists=lambda p: p == str(bat),
+                cdp_checker=lambda port: (ports.append(port) or False),
+                profile=alt,
+            )
+            self.assertTrue(ok, msg)
+            self.assertEqual(ports, [9228])
+            self.assertEqual(launched["cmd"], ["cmd", "/c", str(bat)])
+            self.assertIn("CDP 9228", msg)
+            self.assertIn("start_chrome_jjaljom.bat", msg)
+            # 이미 실행 중이면 9228 확인 후 띄우지 않는다
+            ok2, msg2 = gui_core.open_youtube_chrome(
+                yt, popen=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not launch")),
+                platform_name="nt", exists=lambda p: True, cdp_checker=lambda port: port == 9228,
+                profile=alt,
+            )
+            self.assertTrue(ok2)
+            self.assertIn("9228", msg2)
+            self.assertIn("이미 실행 중", msg2)
+
+    def test_open_youtube_chrome_profile_by_string_key(self):
+        launched = {}
+
+        def fake_popen(cmd, **kw):
+            launched["cmd"] = cmd
+            return SimpleNamespace(pid=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            bat = yt / "start_chrome_jjaljom.bat"
+            bat.write_text("@echo off\n", encoding="utf-8")
+            ok, msg = gui_core.open_youtube_chrome(
+                yt, popen=fake_popen, platform_name="nt",
+                exists=lambda p: p == str(bat), cdp_checker=lambda port: False,
+                profile="jjaljom",
+            )
+            self.assertTrue(ok, msg)
+            self.assertEqual(launched["cmd"], ["cmd", "/c", str(bat)])
+            ok_bad, msg_bad = gui_core.open_youtube_chrome(
+                yt, popen=fake_popen, platform_name="nt", exists=lambda p: True, profile="nope",
+            )
+            self.assertFalse(ok_bad)
+            self.assertIn("알 수 없는", msg_bad)
+
+    def test_collect_youtube_jobs_profile_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            make_job(yt / "jobs" / "pending" / "2026-12-25-lightning-zigzag-30s.json", {
+                "id": "2026-12-25-lightning-zigzag-30s",
+                "title": "번개 지그재그",
+                "visibility": "public",
+                "profile": "jjaljom",
+                "cdp_port": 9228,
+                "expected_channel_contains": ["짤좀봐"],
+            }, mtime=9000)
+            make_job(yt / "jobs" / "results" / "lightning.json", {
+                "id": "lightning", "status": "uploaded", "title": "번개 지그재그",
+                "profile": "jjaljom", "channel": {"name": "짤좀봐"},
+                "url": "https://youtu.be/zzzzzzzzzzz",
+                "finishedAt": "2026-12-25T00:30:00+09:00",
+            }, mtime=9500)
+            view = gui_core.collect_youtube_jobs(yt)
+            by_name = {e.filename: e for e in view.pending}
+            self.assertEqual(by_name["2026-12-25-lightning-zigzag-30s.json"].profile, "jjaljom")
+            # 프로필이 없는 기존 작업은 기본(maum)
+            self.assertEqual(by_name["2026-12-24-ep03-mirror-guest-v2.json"].profile, "maum")
+            self.assertEqual(view.results[0].job_id, "lightning")
+            self.assertEqual(view.results[0].profile, "jjaljom")
+            self.assertEqual(view.results[1].profile, "")
+
+    def test_youtube_job_profile_key(self):
+        self.assertEqual(gui_core.youtube_job_profile_key({"profile": "jjaljom"}), "jjaljom")
+        self.assertEqual(gui_core.youtube_job_profile_key({"profile": "default"}), "maum")
+        self.assertEqual(gui_core.youtube_job_profile_key({"cdp_port": 9228}), "jjaljom")
+        self.assertEqual(gui_core.youtube_job_profile_key({"cdp_port": 9226}), "maum")
+        self.assertEqual(gui_core.youtube_job_profile_key({}), "maum")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
