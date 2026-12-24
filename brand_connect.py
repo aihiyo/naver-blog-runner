@@ -1746,10 +1746,22 @@ def issue_affiliate_link(account: str, spec, cfg: dict | None = None, page=None,
                 cdp_url = f"http://127.0.0.1:{int(port)}"
             pw_obj = pw
             if pw_obj is None:
-                from playwright.sync_api import sync_playwright
+                # 러너가 같은 스레드에서 Playwright 를 이미 쓰고 있으면 그 인스턴스를 빌려 쓴다.
+                # (같은 스레드에서 stop() 없이 sync_playwright().start() 를 또 하면
+                #  'Playwright Sync API inside the asyncio loop' 오류가 난다)
+                try:
+                    import runner as _runner2
 
-                pw_obj = sync_playwright().start()
-                own_pw = pw_obj
+                    borrow = getattr(_runner2, "shared_playwright", None)
+                    if callable(borrow):
+                        pw_obj = borrow()
+                except Exception:
+                    pw_obj = None
+                if pw_obj is None:
+                    from playwright.sync_api import sync_playwright
+
+                    pw_obj = sync_playwright().start()
+                    own_pw = pw_obj
             browser = pw_obj.chromium.connect_over_cdp(cdp_url, timeout=15000)
             context = browser.contexts[0] if browser.contexts else browser.new_context()
             tab = context.new_page()

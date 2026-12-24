@@ -953,6 +953,68 @@ def prepare_affiliate_link(job: dict, blocks: list[dict], cfg: dict | None = Non
 
 # ---------------------------------------------------------------- 브라우저
 
+# Playwright Sync API 는 한 스레드에서 sync_playwright().start() 로 연 이벤트 루프를
+# stop() 하기 전까지 '실행 중'으로 표시한다. 그래서 같은 스레드에서 stop() 없이
+# start() 를 두 번째로 부르면 아래 오류가 난다 (2026-12-15 · 2026-12-24 발생).
+#   Error: It looks like you are using Playwright Sync API inside the asyncio loop.
+# 원인: keep_browser_open=True 라서 직접 띄운 크롬(owns_browser)을 다음 주기에도 열어 두면
+#       이전 주기의 Playwright 인스턴스가 살아 있고, 다음 주기 Browser.open() 이 다시
+#       start() 를 부르며 충돌한다. 한 주기에 두 계정을 처리할 때(같은 스레드에서
+#       Browser.open() 두 번)도 같다.
+# 해결: 프로세스(스레드) 안에서 Playwright 인스턴스는 하나만 만들어 돌려쓴다.
+#       직접 띄운 크롬은 다음 주기에도 그대로 다시 쓴다(_kept_browsers).
+_pw_lock = threading.RLock()
+_shared_pws: dict[int, object] = {}        # 스레드 id → SyncPlaywright (스레드마다 하나)
+_kept_browsers: dict[str, "Browser"] = {}  # CDP 주소 → 다음 주기에도 쓸, 내가 띄운 크롬
+
+
+def shared_playwright():
+    """이 스레드에서 쓰는 Playwright Sync 인스턴스. 이미 있으면 새로 start() 하지 않고 재사용한다."""
+    tid = threading.get_ident()
+    with _pw_lock:
+        pw = _shared_pws.get(tid)
+        if pw is not None:
+            return pw
+        from playwright.sync_api import sync_playwright
+
+        try:
+            pw = sync_playwright().start()
+        except Exception as exc:
+            if "Sync API inside the asyncio loop" not in str(exc):
+                raise
+            # 다른 코드가 stop() 없이 남긴 '실행 중인 이벤트 루프' 표시 때문에 막힌 경우.
+            # 그 표시만 지우고 한 번 더 시도한다 (Playwright 내부 greenlet 전환은 각자 처리한다).
+            try:
+                import asyncio
+
+                asyncio._set_running_loop(None)
+            except Exception:
+                pass
+            pw = sync_playwright().start()
+        _shared_pws[tid] = pw
+        return pw
+
+
+def stop_shared_playwright() -> None:
+    """이 스레드의 Playwright Sync 인스턴스를 닫는다. 다음에 shared_playwright() 를 부르면 새로 시작한다."""
+    tid = threading.get_ident()
+    with _pw_lock:
+        pw = _shared_pws.pop(tid, None)
+    if pw is not None:
+        try:
+            pw.stop()
+        except Exception:
+            pass
+
+
+def _stop_playwright_if_idle() -> None:
+    """열어 둔 크롬이 없으면 공유 Playwright 인스턴스를 정리한다 (다음 주기에 깨끗하게 새로 시작)."""
+    with _pw_lock:
+        idle = not _kept_browsers
+    if idle:
+        stop_shared_playwright()
+
+
 class Browser:
     """기존 크롬에 CDP 로 붙는다. 실패하면 설치된 크롬을 직접 띄운다."""
 
@@ -966,14 +1028,15 @@ class Browser:
 
     def open(self, debug_url: str | None = None, profile_dir: str | None = None) -> "Browser":
         try:
-            from playwright.sync_api import sync_playwright
+            from playwright.sync_api import sync_playwright  # noqa: F401 (설치 여부 확인)
         except ImportError:
             raise SystemExit(
                 "playwright 가 설치되어 있지 않습니다. 먼저 실행해 주세요:\n"
                 "    python -m pip install -r requirements.txt"
             )
 
-        self._pw = sync_playwright().start()
+        # 프로세스 안에서 하나뿐인 Playwright 인스턴스를 돌려쓴다 (두 번째 start() 금지)
+        self._pw = shared_playwright()
         try:
             url = debug_url or self.cfg["chrome_debug_url"]
             pdir = profile_dir or self.cfg["profile_dir"]
@@ -1009,8 +1072,22 @@ class Browser:
             return pages[0]
         return self.context.new_page()
 
+    def is_alive(self) -> bool:
+        """열어 둔 크롬이 아직 살아 있는지 (다음 주기에 그대로 이어서 쓸 수 있는지)."""
+        try:
+            if self.context is None:
+                return False
+            pages = [p for p in self.context.pages if not p.is_closed()]
+            if not pages:
+                return False
+            if self.page is None or self.page.is_closed():
+                self.page = pages[0]
+            return True
+        except Exception:
+            return False
+
     def close(self) -> None:
-        # 미니 PC의 크롬에 붙은 경우(CDP)에는 그 창을 닫지 않는다.
+        # 미니 PC의 크롬에 붙은 경우(CDP)에는 그 창을 닫지 않고 연결만 끊는다.
         if self.owns_browser:
             try:
                 if self.context is not None:
@@ -1022,11 +1099,18 @@ class Browser:
                     self.browser.close()
             except Exception:
                 pass
-        try:
-            if self._pw is not None:
-                self._pw.stop()
-        except Exception:
-            pass
+        else:
+            try:
+                if self.browser is not None:
+                    self.browser.close()
+            except Exception:
+                pass
+        self.browser = None
+        self.context = None
+        self.page = None
+        self._pw = None
+        # Playwright 인스턴스는 공유하므로 여기서 stop() 하지 않는다.
+        # 다 쓰고 나면 close_browsers() 가 _stop_playwright_if_idle() 로 정리한다.
 
 
 # ---------------------------------------------------------------- 네이버 에디터
@@ -2651,13 +2735,38 @@ def write_result(result: dict) -> Path:
 
 
 def close_browsers(browsers: dict, cfg: dict) -> None:
-    """이번 실행에서 연 크롬들을 정리한다. CDP 로 붙은 남의 크롬 창은 닫지 않는다."""
-    for browser in list(browsers.values()):
+    """이번 실행에서 연 크롬들을 정리한다. CDP 로 붙은 남의 크롬 창은 닫지 않는다.
+
+    내가 띄운 크롬(owns_browser)을 keep_browser_open=True 로 열어 둘 때는 다음 주기에 그대로
+    다시 쓰도록 보관한다(_kept_browsers). Playwright 를 stop() 하면 그 크롬도 닫히고,
+    같은 스레드에서 다시 start() 하면 asyncio loop 오류가 나기 때문이다.
+    """
+    for url, browser in list(browsers.items()):
         try:
-            if not browser.owns_browser or not cfg.get("keep_browser_open", True):
-                browser.close()
+            if browser.owns_browser and cfg.get("keep_browser_open", True) and browser.is_alive():
+                with _pw_lock:
+                    _kept_browsers[url] = browser
+                continue
+            browser.close()
         except Exception:
             pass
+    _stop_playwright_if_idle()
+
+
+def _take_kept_browser(url: str) -> "Browser | None":
+    """앞 주기에서 열어 둔(내가 띄운) 크롬이 아직 살아 있으면 다시 쓰려고 꺼낸다. 죽었으면 정리하고 None."""
+    with _pw_lock:
+        browser = _kept_browsers.pop(url, None)
+    if browser is None:
+        return None
+    if browser.is_alive():
+        return browser
+    try:
+        browser.close()
+    except Exception:
+        pass
+    _stop_playwright_if_idle()
+    return None
 
 
 def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "", account: str = "") -> int:
@@ -2681,9 +2790,12 @@ def run_once(cfg: dict, dry_run: bool, use_git: bool, only: str = "", account: s
         who = job_account(job)
         url = account_debug_url(who, cfg)
         if url not in browsers:
-            browsers[url] = Browser(cfg).open(
-                debug_url=url, profile_dir=account_profile_dir(who, cfg)
-            )
+            browser = _take_kept_browser(url)
+            if browser is None:
+                browser = Browser(cfg).open(
+                    debug_url=url, profile_dir=account_profile_dir(who, cfg)
+                )
+            browsers[url] = browser
             writers[url] = NaverWriter(browsers[url].page, cfg)
             # 같은 Playwright 인스턴스를 제휴 링크 발급(다른 계정 크롬 CDP)에도 쓸 수 있게 넘긴다
             try:

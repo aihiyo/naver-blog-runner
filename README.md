@@ -253,6 +253,7 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 | 증상 | 해결 |
 | --- | --- |
 | `playwright 가 설치되어 있지 않습니다` | `python -m pip install -r requirements.txt` |
+| `Error: It looks like you are using Playwright Sync API inside the asyncio loop. Please use the Async API instead.` | 2026-12-24 수정: 한 프로세스에서 Playwright 인스턴스를 하나만 돌려쓰고, `keep_browser_open` 으로 직접 띄워 둔 크롬은 다음 주기에 그대로 재사용합니다. `git pull` 후 러너를 다시 실행하세요(`run_*.bat` / `start_all.bat`, 실행 중이면 자동 재시작). |
 | CDP 연결 실패 후 새 창이 뜰 | `start_chrome.bat`(또는 `start_chrome_<계정>.bat`)으로 켠 크롬이 떠 있는지 확인. 9222 포트를 다른 프로그램이 쓰면 `config.json`의 `chrome_debug_url`을 `http://127.0.0.1:9223` 등으로 바꾸고 bat 파일의 포트도 같이 바꿉니다. |
 | `git lock 대기 시간 초과` 경고 | 다른 러너가 git 작업 중이었습니다. 잠금 없이 한 번 진행될 뿐 다음 주기에 정상화됩니다. 로그만 확인하세요. |
 | 러너 창이 뜨자마자 `[중복 실행 차단] 이미 moonikotin 계정 러너가 실행 중입니다` 로 닫힘 | `start_all.bat`·`run_*.bat`을 두 번 눌렀을 때입니다. 기존 러너 창을 그대로 두면 됩니다(새 창은 스스로 종료). |
@@ -270,6 +271,7 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 
 브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(123항목).
 표 블록(칸 입력·행 추가·탈출 확인)은 브라우저 없이 흉내 낸 점검을 따로 돌립니다: `python test_table_logic.py`(13항목).
+Playwright 주기 반복·asyncio 루프 충돌 회귀 점검: `python test_playwright_lifecycle.py`(39항목).
 GUI 점검: `python test_gui_core.py`(36항목) · `python test_gui_smoke.py`(14항목).
 
 ---
