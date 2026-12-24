@@ -293,8 +293,10 @@ def install_fake_tkinter():
     tkfont.families = lambda root=None: ["Malgun Gothic", "Consolas"]
 
     messagebox.result = True
+    messagebox.warnings = []
     messagebox.askokcancel = lambda *a, **k: messagebox.result
     messagebox.showerror = lambda *a, **k: None
+    messagebox.showwarning = lambda *a, **k: messagebox.warnings.append(a)
 
     tk.ttk = ttk
     tk.font = tkfont
@@ -324,6 +326,34 @@ import sys
 print("fake brand connect start", flush=False)
 print("args=" + " ".join(sys.argv[1:]), flush=False)
 print("fake brand connect done", flush=False)
+'''
+
+FAKE_YOUTUBE_RUNNER_SOURCE = r'''
+import json, os, sys, time
+from pathlib import Path
+
+
+def git_pull():
+    print("fake youtube git pull ok", flush=False)
+
+
+if __name__ == "__main__":
+    print("fake youtube runner start", flush=False)
+    print("cwd=" + os.getcwd(), flush=False)
+    print("args=" + " ".join(sys.argv[1:]), flush=False)
+    if "--check" in sys.argv:
+        print("fake youtube check ok", flush=False)
+        sys.exit(0)
+    out = Path("jobs") / "results" / "demo-result.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({
+        "id": "demo-result", "status": "uploaded", "title": "데모 영상",
+        "channel": {"name": "마음대로원하는대로"}, "url": "https://youtu.be/demo1234567",
+        "finishedAt": "2026-12-24T22:40:00+09:00",
+    }, ensure_ascii=False), encoding="utf-8")
+    print("결과 저장: jobs/results/demo-result.json (uploaded)", flush=False)
+    print("fake youtube upload sleeping", flush=False)
+    time.sleep(60)
 '''
 
 
@@ -716,6 +746,289 @@ class GuiSmokeTests(unittest.TestCase):
         self.tk_root.protocols["WM_DELETE_WINDOW"]()
         self.assertTrue(self.tk_root.destroyed)
         self.assertEqual(app.mgr.running_accounts(), [])
+
+
+class YoutubeTabSmokeTests(unittest.TestCase):
+    """🎬 유튜브 탭: 자동 탐색·목록·버튼·git pull→업로드 체인·중지·폴더 선택 저장."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.root_dir = self.base / "naver-blog-runner"
+        self.root_dir.mkdir()
+        (self.root_dir / "config.json").write_text(json.dumps({
+            "chrome_debug_url": "http://127.0.0.1:9222",
+            "account_ports": {"moonikotin": 9222, "gkwlgh20": 9224},
+            "default_blog_id": "moonikotin",
+        }), encoding="utf-8")
+        (self.root_dir / "runner.py").write_text(FAKE_RUNNER_SOURCE, encoding="utf-8")
+        (self.root_dir / "brand_connect.py").write_text(FAKE_BRAND_CONNECT_SOURCE, encoding="utf-8")
+        self.yt_dir = self.base / "youtube-uploader"
+        for sub in ("pending", "done", "failed", "results"):
+            (self.yt_dir / "jobs" / sub).mkdir(parents=True)
+        (self.yt_dir / "youtube_runner.py").write_text(FAKE_YOUTUBE_RUNNER_SOURCE, encoding="utf-8")
+        (self.yt_dir / "config.json").write_text(json.dumps({
+            "chrome_debug_url": "http://127.0.0.1:9226",
+            "studio_url": "https://studio.youtube.com",
+            "chrome_profile_dir": str(self.base / "yt-profile"),
+        }), encoding="utf-8")
+        make_job(self.yt_dir / "jobs" / "pending" / "2026-12-24-ep03-mirror-guest-v2.json", {
+            "id": "2026-12-24-ep03-mirror-guest-v2", "title": "거울 속 손님 EP.03",
+            "visibility": "public", "expected_channel_contains": ["마음대로원하는대로"],
+        }, mtime=2000)
+        make_job(self.yt_dir / "jobs" / "results" / "2026-12-24-ep03-mirror-guest-v2.json", {
+            "id": "2026-12-24-ep03-mirror-guest-v2", "status": "failed", "title": "거울 속 손님 EP.03",
+            "channel": {"name": "마음대로원하는대로"}, "error": "UploadError: 업로드 창이 열리지 않았습니다.",
+            "finishedAt": "2026-12-24T22:29:56+09:00",
+        }, mtime=3000)
+        make_job(self.yt_dir / "jobs" / "failed" / "old-fail.json", {"id": "old-fail"}, mtime=1000)
+        make_job(self.yt_dir / "jobs" / "done" / "old-done.json", {"id": "old-done"}, mtime=1000)
+
+        self.tk_root = FakeTk()
+        self.app = gui.RunnerGuiApp(tk_root=self.tk_root, root_dir=self.root_dir, start_workers=False)
+        self._orig_check_cdp = gui_core.check_cdp
+        self._orig_wait_ports = gui_core.wait_for_ports
+        self._orig_open_yt = gui_core.open_youtube_chrome
+        self._orig_open_folder = gui_core.open_folder
+        FAKE_TK["messagebox"].warnings = []
+
+    def tearDown(self):
+        gui_core.check_cdp = self._orig_check_cdp
+        gui_core.wait_for_ports = self._orig_wait_ports
+        gui_core.open_youtube_chrome = self._orig_open_yt
+        gui_core.open_folder = self._orig_open_folder
+        for app in (self.app, getattr(self, "app2", None)):
+            try:
+                if app is not None:
+                    app.mgr.shutdown(timeout=2.0)
+            except Exception:
+                pass
+        self.tmp.cleanup()
+
+    def pump(self, seconds=0.0):
+        end = time.time() + seconds
+        while True:
+            self.app._pump_events()
+            if time.time() >= end:
+                break
+            time.sleep(0.02)
+
+    def test_youtube_tab_auto_detected_and_lists_jobs(self):
+        app = self.app
+        self.assertEqual(app.yt_source, "auto")
+        self.assertTrue(app._yt_exists)
+        self.assertEqual(app.yt_dir, self.yt_dir)
+        self.assertEqual(app.yt_port, 9226)
+        # 네 번째 탭은 🎬 유튜브 (대기 1)
+        self.assertEqual(len(app.notebook.tabs), 4)
+        self.assertIn("🎬 유튜브 (1)", app.notebook.tabs[3][1])
+        self.assertEqual(app.yt_path_label.options["text"], str(self.yt_dir))
+        self.assertEqual(app.yt_cdp_text.options["text"], "확인 중... (CDP 9226)")
+        self.assertEqual(app.yt_counts_label.options["text"], "대기 1건 · 완료 1건 · 실패 1건")
+        info = app.yt_info_label.options["text"]
+        self.assertIn("최근 결과: 실패", info)
+        self.assertIn("마음대로원하는대로", info)
+        self.assertIn("UploadError", info)
+        self.assertIn("대기 작업 (1)", app.yt_notebook.tabs[0][1])
+        self.assertIn("최근 결과 (1)", app.yt_notebook.tabs[1][1])
+        rows = app.yt_pending_tree.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "2026-12-24-ep03-mirror-guest-v2.json")
+        self.assertEqual(rows[0][1], "거울 속 손님 EP.03")
+        self.assertEqual(rows[0][2], "마음대로원하는대로")
+        self.assertEqual(rows[0][3], "공개")
+        self.assertEqual(app.yt_pending_tree.row_tags()[0], ("pending",))
+        rrows = app.yt_results_tree.rows()
+        self.assertEqual(len(rrows), 1)
+        self.assertEqual(rrows[0][0], "실패")
+        self.assertEqual(rrows[0][1], "마음대로원하는대로")
+        self.assertEqual(rrows[0][2], "거울 속 손님 EP.03")
+        self.assertEqual(rrows[0][3], "")
+        self.assertIn("UploadError", rrows[0][4])
+        self.assertEqual(app.yt_results_tree.row_tags()[0], ("failed",))
+        # 버튼 상태
+        self.assertIn("9226", app.yt_chrome_btn.options["text"])
+        self.assertEqual(app.yt_chrome_btn.options["state"], "normal")
+        self.assertEqual(app.yt_check_btn.options["state"], "normal")
+        self.assertEqual(app.yt_upload_btn.options["state"], "normal")
+        self.assertEqual(app.yt_stop_btn.options["state"], "disabled")
+        self.assertEqual(app.yt_pick_btn.options["state"], "normal")
+        # 기존 블로그 탭은 그대로
+        self.assertIn("대기 원고 (", app.notebook.tabs[0][1])
+        self.assertIn("최근 완료 (", app.notebook.tabs[1][1])
+        self.assertIn("실패 (", app.notebook.tabs[2][1])
+        # 로그 필터에 유튜브가 있다
+        self.assertIn("유튜브", app.filter_buttons)
+
+    def test_youtube_missing_folder_is_safe_and_pick_saves_config(self):
+        other_root = self.base / "second" / "naver-blog-runner"
+        other_root.mkdir(parents=True)
+        (other_root / "config.json").write_text(json.dumps({
+            "chrome_debug_url": "http://127.0.0.1:9222",
+            "account_ports": {"moonikotin": 9222, "gkwlgh20": 9224},
+            "default_blog_id": "moonikotin",
+        }), encoding="utf-8")
+        self.app2 = gui.RunnerGuiApp(tk_root=FakeTk(), root_dir=other_root, start_workers=False)
+        app = self.app2
+        self.assertFalse(app._yt_exists)
+        self.assertEqual(app.yt_source, "missing")
+        self.assertEqual(app.notebook.tabs[3][1], "  🎬 유튜브  ")
+        self.assertIn("폴더 없음", app.yt_path_label.options["text"])
+        self.assertIn("youtube-uploader 폴더가 없습니다", app.yt_info_label.options["text"])
+        self.assertEqual(app.yt_pending_tree.rows()[0][1], "youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요.")
+        self.assertEqual(app.yt_pending_tree.row_tags()[0], ("empty",))
+        for btn in (app.yt_chrome_btn, app.yt_check_btn, app.yt_upload_btn, app.yt_open_btn, app.yt_refresh_btn):
+            self.assertEqual(btn.options["state"], "disabled")
+        self.assertEqual(app.yt_pick_btn.options["state"], "normal")
+        self.assertEqual(app.yt_stop_btn.options["state"], "disabled")
+        # 이 상태에서 버튼을 눌러도 예외 없이 안내 로그만 나온다
+        app.do_yt_upload()
+        app.do_yt_check()
+        app.do_yt_open_chrome()
+        self.assertIn("youtube-uploader 폴더가 없습니다", app.log_text.content)
+        # 잘못된 폴더는 거부
+        self.assertFalse(app.set_youtube_dir(other_root))
+        self.assertTrue(FAKE_TK["messagebox"].warnings)
+        self.assertFalse((other_root / "gui_config.json").exists())
+        # [폴더 선택]으로 올바른 youtube-uploader 를 고르면 저장되고 목록이 산다
+        app._ask_directory = lambda initialdir="": str(self.yt_dir)
+        app.do_yt_pick_folder()
+        saved = json.loads((other_root / "gui_config.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["youtube_dir"], str(self.yt_dir.resolve()))
+        self.assertTrue(app._yt_exists)
+        self.assertEqual(app.yt_source, "saved")
+        self.assertIn("🎬 유튜브 (1)", app.notebook.tabs[3][1])
+        self.assertEqual(app.yt_upload_btn.options["state"], "normal")
+        self.assertEqual(app.yt_pending_tree.rows()[0][0], "2026-12-24-ep03-mirror-guest-v2.json")
+        self.assertIn("유튜브 폴더 설정", app.log_text.content)
+        # 취소(빈 값)하면 아무것도 바뀌지 않는다
+        app._ask_directory = lambda initialdir="": ""
+        app.do_yt_pick_folder()
+        self.assertEqual(app.yt_dir, self.yt_dir.resolve())
+
+    def test_youtube_cdp_events_and_open_chrome_button(self):
+        app = self.app
+        app._emit("yt_cdp", up=True)
+        self.pump()
+        self.assertEqual(app.yt_cdp_text.options["text"], "실행 중 (CDP 9226)")
+        app._emit("yt_cdp", up=False)
+        self.pump()
+        self.assertEqual(app.yt_cdp_text.options["text"], "미실행 (CDP 9226)")
+        calls = []
+
+        def fake_open(yt_dir, cfg=None, **kw):
+            calls.append(str(yt_dir))
+            return True, "유튜브 크롬 실행 중... (CDP 9226)"
+
+        gui_core.open_youtube_chrome = fake_open
+        gui_core.check_cdp = lambda port, **k: True
+        app.do_yt_open_chrome()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), app._yt_cdp is True and "유튜브 크롬 실행 중" in app.log_text.content)[1],
+            timeout=5.0,
+        ), app.log_text.content)
+        self.assertEqual(calls, [str(self.yt_dir)])
+        self.assertEqual(app.yt_cdp_text.options["text"], "실행 중 (CDP 9226)")
+
+    def test_youtube_upload_chain_git_pull_then_runner_and_stop(self):
+        app = self.app
+        app.do_yt_upload()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     "fake youtube git pull ok" in app.log_text.content
+                     and "fake youtube upload sleeping" in app.log_text.content)[1],
+            timeout=10.0,
+        ), app.log_text.content)
+        content = app.log_text.content
+        self.assertIn("유튜브 git pull", content)
+        self.assertIn("유튜브 업로드 시작", content)
+        self.assertIn("cwd=" + str(self.yt_dir), content)
+        self.assertIn("args=\n", content + "\n")  # youtube_runner.py 에 추가 인자 없이
+        # 결과 저장 로그 → 최근 결과 자동 새로고침
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), app.yt_results_tree.rows() and app.yt_results_tree.rows()[0][0] == "업로드 완료")[1],
+            timeout=8.0,
+        ), app.yt_results_tree.rows())
+        rrows = app.yt_results_tree.rows()
+        self.assertEqual(rrows[0][1], "마음대로원하는대로")
+        self.assertEqual(rrows[0][2], "데모 영상")
+        self.assertEqual(rrows[0][3], "https://youtu.be/demo1234567")
+        self.assertIn("최근 결과: 업로드 완료", app.yt_info_label.options["text"])
+        self.assertIn("최근 결과 (2)", app.yt_notebook.tabs[1][1])
+        # 실행 중에는 업로드 비활성 · 중지 활성
+        self.assertEqual(app.yt_upload_btn.options["state"], "disabled")
+        self.assertEqual(app.yt_stop_btn.options["state"], "normal")
+        # 중지
+        app.do_yt_stop()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     app.yt_upload_btn.options["state"] == "normal"
+                     and app.yt_stop_btn.options["state"] == "disabled"
+                     and "유튜브 업로드를 중지했습니다" in app.log_text.content)[1],
+            timeout=10.0,
+        ), (app.yt_upload_btn.options, app.log_text.content))
+        self.assertEqual(app.mgr.running_accounts(), [])
+        self.assertFalse(app.mgr.active_oneshots())
+        self.assertEqual(app.log_text.content.count("fake youtube upload sleeping"), 1)
+        # 중지 뒤에는 git pull→업로드 체인이 다시 이어지지 않는다
+        self.pump(0.3)
+        self.assertEqual(app.log_text.content.count("fake youtube runner start"), 1)
+
+    def test_youtube_check_button_runs_check(self):
+        app = self.app
+        gui_core.check_cdp = lambda port, **k: True
+        app.do_yt_check()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     "fake youtube check ok" in app.log_text.content
+                     and "로그인/채널 확인 OK" in app.log_text.content)[1],
+            timeout=8.0,
+        ), app.log_text.content)
+        self.assertIn("args=--check", app.log_text.content)
+        self.assertIn("로그인/채널 확인", app.log_text.content)
+        self.assertEqual(app.yt_upload_btn.options["state"], "normal")
+        self.assertEqual(app.yt_stop_btn.options["state"], "disabled")
+
+    def test_youtube_refresh_signature_open_folder_and_log_filter(self):
+        app = self.app
+        opened = []
+        gui_core.open_folder = lambda path, **kw: (opened.append(str(path)) or True, f"폴더 열기: {path}")
+        app.do_yt_open_folder()
+        self.assertEqual(opened, [str(self.yt_dir)])
+        self.assertIn("폴더 열기", app.log_text.content)
+        # 서명이 그대로면 건너뛰고, 새 작업이 생기면 갱신한다
+        self.assertFalse(app.refresh_youtube(force=False))
+        make_job(self.yt_dir / "jobs" / "pending" / "2026-12-25-ep04-v1.json", {
+            "id": "2026-12-25-ep04-v1", "title": "EP.04 붉은 신호등", "visibility": "unlisted",
+            "expected_channel_contains": "방울이",
+        }, mtime=5000)
+        self.assertTrue(app.refresh_youtube(force=False))
+        self.assertIn("🎬 유튜브 (2)", app.notebook.tabs[3][1])
+        self.assertEqual(app.yt_pending_tree.rows()[0][1], "EP.04 붉은 신호등")
+        self.assertEqual(app.yt_pending_tree.rows()[0][2], "방울이")
+        self.assertEqual(app.yt_pending_tree.rows()[0][3], "일부공개")
+        # ↻ 새로고침 버튼 동작
+        app.do_yt_refresh()
+        self.assertEqual(app.yt_counts_label.options["text"], "대기 2건 · 완료 1건 · 실패 1건")
+        # 유튜브 로그는 유튜브 필터에서만 보인다
+        app._emit("log", source=gui_core.SOURCE_YOUTUBE, text="[12:00:00] INFO    유튜브 전용 로그")
+        app._emit("log", source="moonikotin", text="[12:00:01] INFO    블로그 로그")
+        self.pump()
+        app._set_log_filter(gui_core.SOURCE_YOUTUBE)
+        self.assertIn("유튜브 전용 로그", app.log_text.content)
+        self.assertNotIn("블로그 로그", app.log_text.content)
+        app._set_log_filter("전체")
+        self.assertIn("블로그 로그", app.log_text.content)
+
+    def test_youtube_tab_survives_theme_toggle(self):
+        app = self.app
+        app.toggle_theme()
+        self.assertEqual(app.theme_name, "light")
+        self.assertEqual(app.yt_info_label.options["fg"], app.colors["danger"])
+        self.assertEqual(app.yt_pending_tree._tags["uploaded"]["foreground"], app.colors["success"])
+        app.toggle_theme()
+        self.assertEqual(app.theme_name, "dark")
+        self.assertEqual(app.yt_results_tree._tags["failed"]["foreground"], app.colors["danger"])
 
 
 if __name__ == "__main__":

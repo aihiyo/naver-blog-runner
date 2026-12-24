@@ -156,13 +156,21 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
    - 러너가 `runner.py` 업데이트(종료 코드 42)로 끝나면 GUI 가 자동 재시작합니다.
    - `login_required`(종료 코드 2)면 카드에 주의가 뜨고, 크롬 창에서 네이버 로그인 후 **[러너 시작]** 을 누르면 이어서 처리합니다.
 4. **탭** — `대기 원고`(`jobs/pending`) · `최근 완료`(`jobs/done`) · `실패`(`jobs/failed`) 목록을 파일명·계정·제목·모드·상태·시각으로 보여주고, **[새로고침]** 또는 자동(4초)으로 갱신합니다.
-5. **실시간 로그** — 러너를 `python -u`(버퍼링 없음, `PYTHONUNBUFFERED=1`·`PYTHONUTF8=1`)로 실행해 한 줄씩 즉시 표시합니다.
-   - `전체` / `moonikotin` / `gkwlgh20` / `시스템` 필터 버튼, **자동 스크롤** 토글, **로그 지우기** 버튼.
+5. **🎬 유튜브 탭** — 같은 창에서 `aihiyo/youtube-uploader`(별도 폴더 · 전용 크롬 CDP **9226**)를 제어·모니터링합니다. 블로그 러너(9222·9224)와는 완전히 별개입니다.
+   - **폴더 자동 탐색**: `../youtube-uploader`(형제 폴더)를 먼저 찾고, 없으면 **[폴더 선택]** 으로 지정 → `gui_config.json`(git 제외)에 저장되어 다음부터 자동으로 기억합니다. 폴더를 아직 clone 하지 않았어도 GUI 는 죽지 않고 안내 문구만 보여줍니다.
+   - **상태**: 크롬 CDP 9226 실행 여부(2초마다), `pending`/`done`/`failed` 건수, 최근 결과 상태(`업로드 완료` · `채널 불일치 중단` · `로그인 필요` · `실패`) · 채널명 · 결과 URL/오류 요약.
+   - **[▶ 유튜브 크롬 열기 (9226)]** — Windows 는 `start_chrome_youtube.bat`, 그 외는 같은 프로필·포트로 크롬을 직접 띄웁니다.
+   - **[🔍 로그인/채널 확인]** — 크롬이 꺼져 있으면 먼저 띄우고 `python -u youtube_runner.py --check` 실행(로그인·활성 채널 확인).
+   - **[⬆ 유튜브 업로드 실행]** — `youtube_runner.git_pull()` → `python -u youtube_runner.py` 순으로 비동기 실행, 실시간 로그가 로그 창(필터 `유튜브`)에 흐르고 결과 JSON 이 생기면 목록이 자동 갱신됩니다.
+   - **[■ 실행 중지]** — 실행 중인 유튜브 작업(자식 프로세스)을 terminate → 필요하면 kill 로 안전 종료.
+   - 내부 탭: **대기 작업**(`jobs/pending/*.json` — 파일명·제목·기대 채널·공개 상태) · **최근 결과**(`jobs/results/*.json` — 상태·채널·제목·결과 URL·오류 요약·시각). **[↻ 새로고침]**, **[📂 폴더 열기]**.
+6. **실시간 로그** — 러너를 `python -u`(버퍼링 없음, `PYTHONUNBUFFERED=1`·`PYTHONUTF8=1`)로 실행해 한 줄씩 즉시 표시합니다.
+   - `전체` / `moonikotin` / `gkwlgh20` / `유튜브` / `시스템` 필터 버튼, **자동 스크롤** 토글, **로그 지우기** 버튼.
    - `ERROR`(빨강) · `WARN`(노랑) · `시스템`(파랑) 색 구분.
-6. 창을 닫을 때 실행 중인 러너가 있으면 확인 후 모두 중지하고 종료합니다. (크롬 창은 그대로 둡니다)
+7. 창을 닫을 때 실행 중인 러너/작업(유튜브 업로드 포함)이 있으면 확인 후 모두 중지하고 종료합니다. (크롬 창은 그대로 둡니다)
 
-> `gui_core.py` 는 tkinter 없이 동작하는 핵심 로직(CDP 확인, 원고 목록 읽기, subprocess 스트림, 바로가기 스크립트)입니다.
-> 점검: `python test_gui_core.py`(36항목) · `python test_gui_smoke.py`(가짜 tkinter 스모크 14항목)
+> `gui_core.py` 는 tkinter 없이 동작하는 핵심 로직(CDP 확인, 원고·유튜브 작업 목록 읽기, subprocess 스트림, 바로가기 스크립트)입니다.
+> 점검: `python test_gui_core.py`(51항목) · `python test_gui_smoke.py`(가짜 tkinter 스모크 21항목)
 
 ---
 
@@ -272,7 +280,7 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(123항목).
 표 블록(칸 입력·행 추가·탈출 확인)은 브라우저 없이 흉내 낸 점검을 따로 돌립니다: `python test_table_logic.py`(13항목).
 Playwright 주기 반복·asyncio 루프 충돌 회귀 점검: `python test_playwright_lifecycle.py`(39항목).
-GUI 점검: `python test_gui_core.py`(36항목) · `python test_gui_smoke.py`(14항목).
+GUI 점검: `python test_gui_core.py`(51항목) · `python test_gui_smoke.py`(21항목).
 
 ---
 

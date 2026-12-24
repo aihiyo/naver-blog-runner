@@ -40,6 +40,23 @@ DEFAULT_PORTS = {"moonikotin": 9222, "pksrh": 9223, "gkwlgh20": 9224}
 
 SOURCE_ALL = "전체"
 SOURCE_SYSTEM = "시스템"
+SOURCE_YOUTUBE = "유튜브"
+
+# 유튜브 업로더 탭이 쓰는 기본값 (youtube-uploader 폴더의 config.json 이 있으면 그 값을 우선한다)
+YOUTUBE_TAB_LABEL = "🎬 유튜브"
+YOUTUBE_DEFAULT_DIRNAME = "youtube-uploader"
+YOUTUBE_DEFAULT_PORT = 9226
+YOUTUBE_DEFAULT_STUDIO_URL = "https://studio.youtube.com"
+YOUTUBE_DEFAULT_PROFILE = r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_profile"
+GUI_CONFIG_NAME = "gui_config.json"
+
+# youtube_runner.py 종료 코드 (러너와 맞춘 값)
+YT_EXIT_OK = 0
+YT_EXIT_ERROR = 1
+YT_EXIT_LOGIN_REQUIRED = 2
+YT_EXIT_DUPLICATE = 3
+YT_EXIT_CDP_UNAVAILABLE = 4
+YT_EXIT_CHANNEL_ABORT = 5
 
 DEFAULT_SHORTCUT_NAME = "네이버 블로그 러너.lnk"
 
@@ -101,6 +118,36 @@ def load_config(root_dir: Optional[Path] = None) -> dict:
     return cfg
 
 
+def load_gui_config(root_dir: Optional[Path] = None) -> dict:
+    """GUI 개인 설정(gui_config.json — 예: youtube_dir)을 읽는다. 깨져 있어도 빈 dict 로 버틴다."""
+    root = Path(root_dir) if root_dir else ROOT
+    path = root / GUI_CONFIG_NAME
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_gui_config(root_dir: Optional[Path] = None, updates: Optional[Mapping] = None) -> bool:
+    """gui_config.json 에 항목을 합쳐 저장한다(UTF-8, 한글 그대로). 실패하면 False."""
+    root = Path(root_dir) if root_dir else ROOT
+    data = load_gui_config(root)
+    if updates:
+        data.update(dict(updates))
+    path = root / GUI_CONFIG_NAME
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(str(tmp), str(path))
+        return True
+    except Exception:
+        return False
+
+
 def _port_from_url(url: str) -> int:
     m = re.search(r":(\d+)", str(url or ""))
     if m:
@@ -128,17 +175,9 @@ def account_ports(cfg: Optional[dict] = None, accounts: Iterable[str] = DEFAULT_
     return result
 
 
-def resolve_profile_dir(account: str, cfg: Optional[dict] = None, env: Optional[Mapping[str, str]] = None) -> str:
-    """크롬 사용자 프로필 경로 (start_chrome_*.bat 과 같은 위치)."""
-    cfg = cfg or {}
+def _expand_profile_path(raw: str, env: Optional[Mapping[str, str]] = None) -> str:
+    """%LOCALAPPDATA% 같은 환경변수가 든 프로필 경로를 펼친다 (Linux 에서도 같은 규칙)."""
     env_map = os.environ if env is None else env
-    profiles = cfg.get("account_profiles") or {}
-    raw = profiles.get(account)
-    if not raw:
-        if account == DEFAULT_ACCOUNTS[0]:
-            raw = r"%LOCALAPPDATA%\NaverBlogRunner\chrome-profile"
-        else:
-            raw = r"%LOCALAPPDATA%\NaverBlogRunner\chrome-profile-" + str(account)
     expanded = expand_env_vars(str(raw), env_map)
     if "%" in expanded:
         local = _env_get(env_map, "LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
@@ -146,6 +185,19 @@ def resolve_profile_dir(account: str, cfg: Optional[dict] = None, env: Optional[
             lambda m: local if m.group(1).lower() == "localappdata" else m.group(0), expanded
         )
     return expanded
+
+
+def resolve_profile_dir(account: str, cfg: Optional[dict] = None, env: Optional[Mapping[str, str]] = None) -> str:
+    """크롬 사용자 프로필 경로 (start_chrome_*.bat 과 같은 위치)."""
+    cfg = cfg or {}
+    profiles = cfg.get("account_profiles") or {}
+    raw = profiles.get(account)
+    if not raw:
+        if account == DEFAULT_ACCOUNTS[0]:
+            raw = r"%LOCALAPPDATA%\NaverBlogRunner\chrome-profile"
+        else:
+            raw = r"%LOCALAPPDATA%\NaverBlogRunner\chrome-profile-" + str(account)
+    return _expand_profile_path(str(raw), env)
 
 
 def _join_win(base: str, *parts: str) -> str:
@@ -389,6 +441,7 @@ class ProcessManager:
         self._states: dict = {}
         self._stopping: set = set()
         self._oneshots: dict = {}
+        self._oneshot_stopping: set = set()
         self._closed = False
         self._stop_restart = threading.Event()
 
@@ -423,9 +476,9 @@ class ProcessManager:
             self._states[account] = state
         self.emit("status", account=account, runner=state)
 
-    def _popen_kwargs(self) -> dict:
+    def _popen_kwargs(self, cwd: Optional[Path] = None) -> dict:
         kw: dict = dict(
-            cwd=str(self.root_dir),
+            cwd=str(Path(cwd) if cwd else self.root_dir),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -613,7 +666,15 @@ class ProcessManager:
 
     # ---- 일회성 작업
 
-    def run_oneshot(self, key: str, cmd: list, label: str = "", source: str = SOURCE_SYSTEM) -> bool:
+    def run_oneshot(
+        self,
+        key: str,
+        cmd: list,
+        label: str = "",
+        source: str = SOURCE_SYSTEM,
+        cwd: Optional[Path] = None,
+    ) -> bool:
+        """일회성 명령을 실행한다. cwd 를 주면 다른 폴더(예: youtube-uploader)에서 실행한다."""
         label = label or key
         with self._lock:
             if self._closed:
@@ -622,8 +683,9 @@ class ProcessManager:
             if proc is not None and proc.poll() is None:
                 self.emit("log", source=source, text=system_line(f"{label} 이(가) 이미 진행 중입니다."))
                 return False
+            self._oneshot_stopping.discard(key)
             try:
-                proc = self._popen(list(cmd), **self._popen_kwargs())
+                proc = self._popen(list(cmd), **self._popen_kwargs(cwd))
             except Exception as exc:
                 self.emit(
                     "log",
@@ -648,7 +710,11 @@ class ProcessManager:
         with self._lock:
             if self._oneshots.get(key) is proc:
                 self._oneshots.pop(key, None)
-        if rc == 0:
+            user_stopped = key in self._oneshot_stopping
+            self._oneshot_stopping.discard(key)
+        if user_stopped:
+            self.emit("log", source=source, text=system_line(f"{label} 작업을 중지했습니다."))
+        elif rc == 0:
             self.emit("log", source=source, text=system_line(f"{label} 완료", "INFO"))
         else:
             self.emit(
@@ -657,6 +723,28 @@ class ProcessManager:
                 text=system_line(f"{label} 종료 (코드 {rc}) — 위 로그를 확인하세요.", "WARN"),
             )
         self.emit("oneshot", key=key, running=False, rc=rc)
+
+    def stop_oneshot(self, key: str, timeout: float = 5.0) -> bool:
+        """실행 중인 일회성 작업을 안전하게 끊는다 (terminate → 기다려도 안 끝나면 kill)."""
+        with self._lock:
+            proc = self._oneshots.get(key)
+            if proc is None or proc.poll() is not None:
+                self._oneshots.pop(key, None)
+                return False
+            self._oneshot_stopping.add(key)
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        return True
 
     # ---- 종료
 
@@ -990,6 +1078,400 @@ def account_counts(collection: JobCollection, accounts: Iterable[str]) -> tuple:
         if entry.account in done:
             done[entry.account] += 1
     return pending, done
+
+
+# ------------------------------------------------------------------ 유튜브 업로더 (youtube-uploader) 연동
+#
+# 기존 블로그 러너·크롬(9222·9224)과는 완전히 별개(크롬 CDP 9226, 별도 폴더)다.
+# 여기서는 youtube-uploader 폴더 찾기/저장, 대기·결과 읽기, CDP·명령 만들기만 한다.
+
+
+YOUTUBE_VISIBILITY_LABELS = {"public": "공개", "unlisted": "일부공개", "private": "비공개"}
+YOUTUBE_RESULT_LABELS = {
+    "uploaded": ("uploaded", "업로드 완료"),
+    "ok": ("uploaded", "업로드 완료"),
+    "aborted_channel": ("aborted_channel", "채널 불일치 중단"),
+    "login_required": ("login_required", "로그인 필요"),
+    "failed": ("failed", "실패"),
+}
+
+
+@dataclass
+class YoutubeJobEntry:
+    filename: str
+    job_id: str
+    title: str
+    expected_channel: str
+    visibility: str
+    visibility_label: str
+    time_label: str
+    updated_ts: float = 0.0
+    ok: bool = True
+
+
+@dataclass
+class YoutubeResultEntry:
+    filename: str
+    job_id: str
+    status: str
+    status_label: str
+    channel_name: str
+    url: str
+    error: str
+    title: str
+    time_label: str
+    updated_ts: float = 0.0
+
+
+@dataclass
+class YoutubeCollection:
+    pending: list = field(default_factory=list)
+    results: list = field(default_factory=list)
+    done_count: int = 0
+    failed_count: int = 0
+    errors: list = field(default_factory=list)
+    latest: Optional[YoutubeResultEntry] = None
+
+
+def youtube_dir_candidates(root_dir: Optional[Path] = None) -> list:
+    """자동 탐색 후보: 보통 naver-blog-runner 의 형제 폴더 ../youtube-uploader."""
+    root = Path(root_dir) if root_dir else ROOT
+    names = (YOUTUBE_DEFAULT_DIRNAME, "youtube_uploader", f"{YOUTUBE_DEFAULT_DIRNAME}-main")
+    out: list = []
+    seen: set = set()
+    for base in (root.parent, root):
+        for name in names:
+            cand = base / name
+            key = str(cand)
+            if key not in seen:
+                seen.add(key)
+                out.append(cand)
+    return out
+
+
+def is_youtube_dir(path) -> bool:
+    """youtube_uploader 폴더인지 (youtube_runner.py 또는 jobs 폴더가 있는지) 판별한다. 예외를 내지 않는다."""
+    if not path:
+        return False
+    try:
+        p = Path(path)
+        if not p.is_dir():
+            return False
+        return (p / "youtube_runner.py").is_file() or (p / "jobs").is_dir()
+    except OSError:
+        return False
+
+
+def _expand_user_dir(raw: str, root: Path) -> Path:
+    text = expand_env_vars(os.path.expanduser(str(raw).strip()))
+    p = Path(text)
+    if not p.is_absolute():
+        p = root / p
+    return p
+
+
+def detect_youtube_dir(root_dir: Optional[Path] = None, gui_cfg: Optional[Mapping] = None) -> tuple:
+    """(폴더 경로, source) 를 돌려준다. source: 'saved'(gui_config.json) / 'auto'(자동 탐색) / 'missing'."""
+    root = Path(root_dir) if root_dir else ROOT
+    saved = str((gui_cfg or {}).get("youtube_dir") or "").strip()
+    if saved:
+        p = _expand_user_dir(saved, root)
+        if is_youtube_dir(p):
+            return p, "saved"
+    for cand in youtube_dir_candidates(root):
+        if is_youtube_dir(cand):
+            return cand, "auto"
+    if saved:
+        return _expand_user_dir(saved, root), "missing"
+    return root.parent / YOUTUBE_DEFAULT_DIRNAME, "missing"
+
+
+def resolve_youtube_dir(root_dir: Optional[Path] = None, gui_cfg: Optional[Mapping] = None) -> Path:
+    return detect_youtube_dir(root_dir, gui_cfg)[0]
+
+
+def read_youtube_config(yt_dir) -> dict:
+    """youtube-uploader/config.json 을 읽는다. 없거나 깨져도 기본값(포트 9226 등)으로 채운다."""
+    data: dict = {}
+    if yt_dir:
+        try:
+            path = Path(yt_dir) / "config.json"
+            if path.is_file():
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict):
+                    data = raw
+        except Exception:
+            data = {}
+    data.setdefault("chrome_debug_url", f"http://127.0.0.1:{YOUTUBE_DEFAULT_PORT}")
+    data.setdefault("studio_url", YOUTUBE_DEFAULT_STUDIO_URL)
+    data.setdefault("chrome_profile_dir", YOUTUBE_DEFAULT_PROFILE)
+    return data
+
+
+def youtube_port(yt_dir=None, cfg: Optional[Mapping] = None) -> int:
+    """유튜브 크롬 CDP 포트 (기본 9226, youtube-uploader/config.json 의 chrome_debug_url 우선)."""
+    ycfg = cfg if cfg is not None else read_youtube_config(yt_dir)
+    m = re.search(r":(\d+)", str((ycfg or {}).get("chrome_debug_url") or ""))
+    if m:
+        try:
+            port = int(m.group(1))
+            if port > 0:
+                return port
+        except ValueError:
+            pass
+    return YOUTUBE_DEFAULT_PORT
+
+
+def youtube_profile_dir(cfg: Optional[Mapping] = None, env: Optional[Mapping[str, str]] = None) -> str:
+    raw = (cfg or {}).get("chrome_profile_dir") or YOUTUBE_DEFAULT_PROFILE
+    return _expand_profile_path(str(raw), env)
+
+
+def youtube_visibility_label(value) -> str:
+    key = str(value or "").strip().lower()
+    return YOUTUBE_VISIBILITY_LABELS.get(key, str(value or "-"))
+
+
+def youtube_result_label(status) -> tuple:
+    """결과 JSON 의 status → (태그 키, 한글 표시)."""
+    key = str(status or "").strip().lower()
+    return YOUTUBE_RESULT_LABELS.get(key, (key or "unknown", str(status or "결과 없음")))
+
+
+def _expected_channel_text(value) -> str:
+    if isinstance(value, (list, tuple)):
+        parts = [str(x).strip() for x in value if str(x).strip()]
+        return "·".join(parts) or "-"
+    text = str(value or "").strip()
+    return text or "-"
+
+
+def collect_youtube_jobs(yt_dir, max_results: int = 20) -> YoutubeCollection:
+    """youtube-uploader/jobs/{pending,done,failed,results} 를 읽어 화면에 보여줄 목록으로 정리한다."""
+    collection = YoutubeCollection()
+    if not yt_dir:
+        collection.errors.append("youtube-uploader 폴더가 지정되지 않았습니다.")
+        return collection
+    yt = Path(yt_dir)
+    if not is_youtube_dir(yt):
+        collection.errors.append(f"youtube-uploader 폴더를 찾지 못했습니다: {yt}")
+        return collection
+    jobs_dir = yt / "jobs"
+    pending_dir = jobs_dir / "pending"
+    results_dir = jobs_dir / "results"
+
+    def _list_json(directory: Path) -> list:
+        try:
+            return [
+                p for p in directory.iterdir()
+                if p.is_file() and p.suffix.lower() == ".json" and not p.name.startswith(".")
+            ]
+        except OSError:
+            return []
+
+    collection.done_count = len(_list_json(jobs_dir / "done"))
+    collection.failed_count = len(_list_json(jobs_dir / "failed"))
+
+    for path in _list_json(pending_dir):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        try:
+            job = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(job, dict):
+                raise ValueError("JSON 최상위가 객체가 아님")
+        except Exception as exc:
+            collection.errors.append(f"{path.name}: {type(exc).__name__}: {exc}")
+            collection.pending.append(
+                YoutubeJobEntry(
+                    filename=path.name, job_id=path.stem, title="(JSON 읽기 실패)",
+                    expected_channel="-", visibility="", visibility_label="-",
+                    time_label=_fmt_mtime(mtime), updated_ts=mtime, ok=False,
+                )
+            )
+            continue
+        job_id = str(job.get("id") or path.stem)
+        visibility = str(job.get("visibility") or "")
+        collection.pending.append(
+            YoutubeJobEntry(
+                filename=path.name, job_id=job_id,
+                title=str(job.get("title") or job_id).strip() or job_id,
+                expected_channel=_expected_channel_text(job.get("expected_channel_contains")),
+                visibility=visibility, visibility_label=youtube_visibility_label(visibility),
+                time_label=_fmt_mtime(mtime), updated_ts=mtime, ok=True,
+            )
+        )
+    collection.pending.sort(key=lambda e: (-e.updated_ts, e.filename))
+
+    entries: list = []
+    for path in _list_json(results_dir):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        try:
+            res = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(res, dict):
+                raise ValueError("JSON 최상위가 객체가 아님")
+        except Exception as exc:
+            collection.errors.append(f"{path.name}: {type(exc).__name__}: {exc}")
+            entries.append(
+                YoutubeResultEntry(
+                    filename=path.name, job_id=path.stem, status="error", status_label="파일 오류",
+                    channel_name="-", url="", error=f"{type(exc).__name__}: {exc}",
+                    title="(JSON 읽기 실패)", time_label=_fmt_mtime(mtime), updated_ts=mtime,
+                )
+            )
+            continue
+        status_key, status_label = youtube_result_label(res.get("status"))
+        channel = res.get("channel") if isinstance(res.get("channel"), dict) else {}
+        channel_name = str(channel.get("name") or "").strip()
+        if not channel_name:
+            guard = res.get("guard") if isinstance(res.get("guard"), dict) else {}
+            gch = guard.get("channel") if isinstance(guard.get("channel"), dict) else {}
+            channel_name = str(gch.get("channel") or "").strip()
+        err_text = " ".join(str(res.get("error") or "").split())
+        finished_ts = _parse_iso_ts(res.get("finishedAt")) or _parse_iso_ts(res.get("startedAt"))
+        time_label = format_iso_short(res.get("finishedAt") or res.get("startedAt")) or _fmt_mtime(mtime)
+        entries.append(
+            YoutubeResultEntry(
+                filename=path.name, job_id=str(res.get("id") or path.stem),
+                status=status_key, status_label=status_label, channel_name=channel_name or "-",
+                url=str(res.get("url") or "").strip(), error=err_text[:160],
+                title=str(res.get("title") or res.get("id") or path.stem).strip(),
+                time_label=time_label, updated_ts=finished_ts if finished_ts is not None else mtime,
+            )
+        )
+    entries.sort(key=lambda e: (-e.updated_ts, e.filename))
+    if max_results and max_results > 0:
+        entries = entries[:max_results]
+    collection.results = entries
+    collection.latest = entries[0] if entries else None
+    return collection
+
+
+def youtube_signature(yt_dir) -> tuple:
+    """유튜브 폴더의 pending/done/failed/results 가 바뀌었는지 싸게 비교하는 서명."""
+    if not yt_dir:
+        return ()
+    yt = Path(yt_dir)
+    if not yt.is_dir():
+        return ()
+    parts = []
+    for sub in ("pending", "done", "failed", "results"):
+        directory = yt / "jobs" / sub
+        items = []
+        try:
+            for entry in directory.iterdir():
+                if entry.is_file() and not entry.name.startswith("."):
+                    try:
+                        st = entry.stat()
+                        items.append((entry.name, st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        items.sort()
+        parts.append(tuple(items))
+    return tuple(parts)
+
+
+def build_youtube_command(python_exe: str, yt_dir, args=()) -> list:
+    return [str(python_exe), "-u", str(Path(yt_dir) / "youtube_runner.py"), *[str(a) for a in args]]
+
+
+def build_youtube_upload_command(python_exe: str, yt_dir) -> list:
+    # youtube_runner.py 는 그대로 실행되고 자체적으로 git pull → 업로드 → 결과 push 를 한다.
+    return build_youtube_command(python_exe, yt_dir, [])
+
+
+def build_youtube_check_command(python_exe: str, yt_dir) -> list:
+    return build_youtube_command(python_exe, yt_dir, ["--check"])
+
+
+def build_youtube_git_pull_command(python_exe: str) -> list:
+    # youtube_runner.git_pull() 을 그대로 써서 .runner_git.lock 직렬화·충돌 복구를 공유한다.
+    code = "import sys; sys.path.insert(0, '.'); import youtube_runner as yr; yr.git_pull()"
+    return [str(python_exe), "-u", "-c", code]
+
+
+def open_youtube_chrome(
+    yt_dir,
+    cfg: Optional[dict] = None,
+    env: Optional[Mapping[str, str]] = None,
+    popen: Optional[Callable] = None,
+    platform_name: Optional[str] = None,
+    exists: Optional[Callable[[str], bool]] = None,
+    cdp_checker: Optional[Callable[[int], bool]] = None,
+) -> tuple:
+    """유튜브 전용 크롬(CDP 9226)을 띄운다. Windows 에서는 start_chrome_youtube.bat 을 먼저 쓴다."""
+    yt = Path(yt_dir) if yt_dir else None
+    if not is_youtube_dir(yt):
+        return False, "youtube-uploader 폴더를 찾지 못했습니다 — [폴더 선택]으로 지정하세요."
+    ycfg = cfg if cfg is not None else read_youtube_config(yt)
+    port = youtube_port(yt, ycfg)
+    check = cdp_checker or check_cdp
+    if check(port):
+        return True, f"유튜브 크롬은 이미 실행 중입니다 (CDP {port})."
+    plat = platform_name or os.name
+    is_file = exists or os.path.isfile
+    bat = yt / "start_chrome_youtube.bat"
+    launcher = popen or subprocess.Popen
+    if plat == "nt" and is_file(str(bat)):
+        cmd = ["cmd", "/c", str(bat)]
+        kwargs: dict = dict(
+            cwd=str(yt), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        kwargs["creationflags"] = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        kwargs["close_fds"] = True
+        try:
+            launcher(cmd, **kwargs)
+        except Exception as exc:
+            return False, f"유튜브 크롬 실행 실패: {type(exc).__name__}: {exc}"
+        return True, f"유튜브 크롬 실행 중... (start_chrome_youtube.bat, CDP {port})"
+    chrome = find_chrome_exe(env, exists=exists)
+    if not chrome:
+        return False, "Chrome 실행 파일을 찾지 못했습니다. Google Chrome 설치 또는 PATH를 확인하세요."
+    profile = youtube_profile_dir(ycfg, env)
+    try:
+        Path(profile).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    studio = str(ycfg.get("studio_url") or YOUTUBE_DEFAULT_STUDIO_URL)
+    cmd = build_chrome_command(chrome, port, profile, start_url=studio)
+    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if plat == "nt":
+        kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        kwargs["close_fds"] = True
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        launcher(cmd, **kwargs)
+    except Exception as exc:
+        return False, f"유튜브 크롬 실행 실패: {type(exc).__name__}: {exc}"
+    return True, f"유튜브 크롬 실행 중... (CDP {port}, 프로필 {profile})"
+
+
+def open_folder(path, runner: Optional[Callable] = None, platform_name: Optional[str] = None, exists: Optional[Callable] = None) -> tuple:
+    """탐색기(Finder/xdg-open)로 폴더를 연다. 없으면 False 와 안내 메시지."""
+    p = Path(path) if path else None
+    is_dir = exists or (lambda x: Path(x).is_dir())
+    if p is None or not is_dir(str(p)):
+        return False, f"폴더를 찾을 수 없습니다: {path}"
+    plat = platform_name or os.name
+    try:
+        if runner is not None:
+            runner(str(p))
+        elif plat == "nt":
+            os.startfile(str(p))  # type: ignore[attr-defined]
+        elif plat == "darwin":
+            subprocess.Popen(["open", str(p)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(["xdg-open", str(p)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        return False, f"폴더를 열지 못했습니다: {type(exc).__name__}: {exc}"
+    return True, f"폴더 열기: {p}"
 
 
 # ------------------------------------------------------------------ 바탕화면 바로가기

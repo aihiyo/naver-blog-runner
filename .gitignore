@@ -8,6 +8,9 @@ venv/
 # 러너 2개 동시 실행용 git 잠금 파일 (프로그램이 직접 만듭니다)
 .runner_git.lock
 
+# GUI 개인 설정 (youtube-uploader 폴더 경로 등 — 노트북마다 다름)
+gui_config.json
+
 # 크롬 프로필(로그인 세션)은 절대 저장소에 넣지 않습니다
 chrome-profile/
 *.local.json

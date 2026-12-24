@@ -648,5 +648,409 @@ class ShortcutTests(unittest.TestCase):
             self.assertIn("boom", msg)
 
 
+def make_youtube_tree(base: Path) -> Path:
+    """가짜 youtube-uploader 폴더를 만든다 (youtube_runner.py + config.json + jobs/*)."""
+    yt = Path(base) / "youtube-uploader"
+    (yt / "jobs" / "pending").mkdir(parents=True, exist_ok=True)
+    (yt / "jobs" / "done").mkdir(parents=True, exist_ok=True)
+    (yt / "jobs" / "failed").mkdir(parents=True, exist_ok=True)
+    (yt / "jobs" / "results").mkdir(parents=True, exist_ok=True)
+    (yt / "youtube_runner.py").write_text("# fake youtube runner\n", encoding="utf-8")
+    (yt / "config.json").write_text(json.dumps({
+        "chrome_debug_url": "http://127.0.0.1:9226",
+        "studio_url": "https://studio.youtube.com",
+        "chrome_profile_dir": r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_profile",
+        "git_enabled": True,
+    }), encoding="utf-8")
+    make_job(yt / "jobs" / "pending" / "2026-12-24-ep03-mirror-guest-v2.json", {
+        "id": "2026-12-24-ep03-mirror-guest-v2",
+        "title": "거울 속 붉은 눈 악령의 반전 #Shorts",
+        "visibility": "public",
+        "expected_channel_contains": ["마음대로원하는대로"],
+    }, mtime=2000)
+    make_job(yt / "jobs" / "pending" / "2026-12-25-ep04-red-light-v1.json", {
+        "id": "2026-12-25-ep04-red-light-v1",
+        "title": "EP.04 붉은 신호등",
+        "visibility": "unlisted",
+        "expected_channel_contains": "방울이",
+    }, mtime=1000)
+    broken = yt / "jobs" / "pending" / "broken.json"
+    broken.write_text("{oops", encoding="utf-8")
+    os.utime(broken, (500, 500))
+    (yt / "jobs" / "pending" / "notes.txt").write_text("무시", encoding="utf-8")
+    (yt / "jobs" / "pending" / ".hidden.json").write_text("{}", encoding="utf-8")
+    make_job(yt / "jobs" / "done" / "2026-12-23-ep02-v1.json", {"id": "2026-12-23-ep02-v1"})
+    make_job(yt / "jobs" / "failed" / "2026-12-24-ep03-mirror-guest-v2.json", {
+        "id": "2026-12-24-ep03-mirror-guest-v2",
+    })
+    make_job(yt / "jobs" / "results" / "2026-12-24-ep03-mirror-guest-v2.json", {
+        "id": "2026-12-24-ep03-mirror-guest-v2",
+        "status": "failed",
+        "title": "거울 속 붉은 눈 악령의 반전 #Shorts",
+        "channel": {"name": "마음대로원하는대로"},
+        "guard": {"channel": {"channel": "마음대로원하는대로"}},
+        "url": "",
+        "error": "UploadError: 업로드 창(ytcp-uploads-dialog)이 열리지 않았습니다.",
+        "finishedAt": "2026-12-24T22:29:56+09:00",
+    }, mtime=3000)
+    make_job(yt / "jobs" / "results" / "2026-12-23-ep02-v1.json", {
+        "id": "2026-12-23-ep02-v1",
+        "status": "uploaded",
+        "title": "EP.02 막차",
+        "channel": {"name": "마음대로원하는대로"},
+        "url": "https://youtu.be/abcdefghijk",
+        "error": "",
+        "finishedAt": "2026-12-23T20:00:00+09:00",
+    }, mtime=1500)
+    make_job(yt / "jobs" / "results" / "2026-12-22-ep01-aborted.json", {
+        "id": "2026-12-22-ep01-aborted",
+        "status": "aborted_channel",
+        "title": "EP.01 달밤 고양이",
+        "guard": {"channel": {"ok": False, "channel": "준브레드0610"}},
+        "error": "현재 활성 채널이 기대 채널과 다릅니다.",
+        "finishedAt": "2026-12-22T18:00:00+09:00",
+    }, mtime=500)
+    (yt / "jobs" / "results" / "2026-12-24-ep03-mirror-guest-v2-failed.png").write_bytes(b"png")
+    return yt
+
+
+class YoutubeCoreTests(unittest.TestCase):
+    def test_gui_config_roundtrip_merge_and_broken(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(gui_core.load_gui_config(root), {})
+            self.assertTrue(gui_core.save_gui_config(root, {"youtube_dir": r"D:\work\youtube-uploader"}))
+            self.assertEqual(gui_core.load_gui_config(root)["youtube_dir"], r"D:\work\youtube-uploader")
+            # 합쳐서 저장 (기존 키 유지)
+            self.assertTrue(gui_core.save_gui_config(root, {"other": 1}))
+            data = gui_core.load_gui_config(root)
+            self.assertEqual(data["youtube_dir"], r"D:\work\youtube-uploader")
+            self.assertEqual(data["other"], 1)
+            # 깨진 파일은 빈 dict 로 버틴다
+            (root / "gui_config.json").write_text("{broken", encoding="utf-8")
+            self.assertEqual(gui_core.load_gui_config(root), {})
+
+    def test_is_youtube_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(gui_core.is_youtube_dir(Path(tmp) / "none"))
+            self.assertFalse(gui_core.is_youtube_dir(Path(tmp)))
+            self.assertFalse(gui_core.is_youtube_dir(""))
+            self.assertFalse(gui_core.is_youtube_dir(None))
+            yt = make_youtube_tree(tmp)
+            self.assertTrue(gui_core.is_youtube_dir(yt))
+            # jobs 폴더만 있어도 인정하되, youtube_runner.py 도 없고 jobs 도 없으면 거부
+            only_jobs = Path(tmp) / "other"
+            (only_jobs / "jobs").mkdir(parents=True)
+            self.assertTrue(gui_core.is_youtube_dir(only_jobs))
+
+    def test_detect_youtube_dir_saved_auto_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "naver-blog-runner"
+            root.mkdir()
+            # 아무것도 없으면 형제 ../youtube-uploader 를 기본값으로 (missing)
+            path, source = gui_core.detect_youtube_dir(root, {})
+            self.assertEqual(source, "missing")
+            self.assertEqual(path, tmp_path / "youtube-uploader")
+            # 형제 폴더가 생기면 자동 탐색
+            yt = make_youtube_tree(tmp_path)
+            path, source = gui_core.detect_youtube_dir(root, {})
+            self.assertEqual((path, source), (yt, "auto"))
+            # gui_config 에 저장된 경로가 있으면 그걸 우선
+            other = tmp_path / "elsewhere" / "yt"
+            other.mkdir(parents=True)
+            (other / "youtube_runner.py").write_text("#", encoding="utf-8")
+            path, source = gui_core.detect_youtube_dir(root, {"youtube_dir": str(other)})
+            self.assertEqual((path, source), (other, "saved"))
+            # 저장된 경로가 사라졌으면 자동 탐색으로 되돌아간다
+            path, source = gui_core.detect_youtube_dir(root, {"youtube_dir": str(tmp_path / "gone")})
+            self.assertEqual((path, source), (yt, "auto"))
+            # 상대 경로 저장(루트 기준)도 지원
+            path, source = gui_core.detect_youtube_dir(root, {"youtube_dir": "../youtube-uploader"})
+            self.assertEqual(source, "saved")
+            self.assertEqual(path.resolve(), yt.resolve())
+            self.assertEqual(gui_core.resolve_youtube_dir(root, {}), yt)
+
+    def test_read_youtube_config_and_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            cfg = gui_core.read_youtube_config(yt)
+            self.assertEqual(cfg["chrome_debug_url"], "http://127.0.0.1:9226")
+            self.assertEqual(gui_core.youtube_port(yt, cfg), 9226)
+            self.assertEqual(gui_core.youtube_port(yt), 9226)
+            # 설정이 없거나 깨져도 기본 포트 9226
+            self.assertEqual(gui_core.youtube_port(Path(tmp) / "nothing"), 9226)
+            self.assertEqual(gui_core.youtube_port(None, {}), 9226)
+            (yt / "config.json").write_text("{broken", encoding="utf-8")
+            self.assertEqual(gui_core.youtube_port(yt), 9226)
+            (yt / "config.json").write_text(json.dumps({"chrome_debug_url": "http://127.0.0.1:9333"}), encoding="utf-8")
+            self.assertEqual(gui_core.youtube_port(yt), 9333)
+            cfg2 = gui_core.read_youtube_config(yt)
+            self.assertEqual(cfg2["studio_url"], "https://studio.youtube.com")
+            self.assertIn("YouTubeUploader", cfg2["chrome_profile_dir"])
+
+    def test_youtube_profile_dir_expands_localappdata(self):
+        env = {"LOCALAPPDATA": r"C:\Users\gkwlg\AppData\Local"}
+        self.assertEqual(
+            gui_core.youtube_profile_dir({}, env),
+            r"C:\Users\gkwlg\AppData\Local\YouTubeUploader\chrome_youtube_profile",
+        )
+        self.assertEqual(gui_core.youtube_profile_dir({"chrome_profile_dir": r"D:\yt-profile"}, env), r"D:\yt-profile")
+
+    def test_collect_youtube_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            view = gui_core.collect_youtube_jobs(yt)
+            # pending: 정상 2 + 깨진 파일 1 (txt/hidden 제외), 최신 mtime 순
+            self.assertEqual(len(view.pending), 3)
+            self.assertEqual(view.pending[0].filename, "2026-12-24-ep03-mirror-guest-v2.json")
+            self.assertEqual(view.pending[0].title, "거울 속 붉은 눈 악령의 반전 #Shorts")
+            self.assertEqual(view.pending[0].expected_channel, "마음대로원하는대로")
+            self.assertEqual(view.pending[0].visibility_label, "공개")
+            self.assertTrue(view.pending[0].ok)
+            second = view.pending[1]
+            self.assertEqual(second.expected_channel, "방울이")
+            self.assertEqual(second.visibility_label, "일부공개")
+            broken = view.pending[2]
+            self.assertFalse(broken.ok)
+            self.assertEqual(broken.title, "(JSON 읽기 실패)")
+            self.assertEqual(len(view.errors), 1)
+            self.assertEqual((view.done_count, view.failed_count), (1, 1))
+            # results: finishedAt 기준 내림차순, png 는 읽지 않는다
+            self.assertEqual(len(view.results), 3)
+            ids = [r.job_id for r in view.results]
+            self.assertEqual(ids[0], "2026-12-24-ep03-mirror-guest-v2")
+            failed = view.results[0]
+            self.assertEqual((failed.status, failed.status_label), ("failed", "실패"))
+            self.assertEqual(failed.channel_name, "마음대로원하는대로")
+            self.assertIn("UploadError", failed.error)
+            uploaded = view.results[1]
+            self.assertEqual((uploaded.status, uploaded.status_label), ("uploaded", "업로드 완료"))
+            self.assertEqual(uploaded.url, "https://youtu.be/abcdefghijk")
+            aborted = view.results[2]
+            self.assertEqual((aborted.status, aborted.status_label), ("aborted_channel", "채널 불일치 중단"))
+            self.assertEqual(aborted.channel_name, "준브레드0610")
+            self.assertIs(view.latest, view.results[0])
+            # max_results 제한
+            self.assertEqual(len(gui_core.collect_youtube_jobs(yt, max_results=1).results), 1)
+
+    def test_collect_youtube_jobs_missing_and_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            view = gui_core.collect_youtube_jobs(Path(tmp) / "nope")
+            self.assertEqual((view.pending, view.results, view.done_count, view.failed_count), ([], [], 0, 0))
+            self.assertTrue(view.errors)
+            self.assertIsNone(view.latest)
+            empty = Path(tmp) / "empty"
+            (empty / "jobs" / "pending").mkdir(parents=True)
+            (empty / "jobs" / "results").mkdir(parents=True)
+            view2 = gui_core.collect_youtube_jobs(empty)
+            self.assertEqual((view2.pending, view2.results, view2.errors, view2.latest), ([], [], [], None))
+            self.assertEqual(gui_core.collect_youtube_jobs(None).errors[0], "youtube-uploader 폴더가 지정되지 않았습니다.")
+
+    def test_youtube_helpers_labels(self):
+        self.assertEqual(gui_core.youtube_visibility_label("public"), "공개")
+        self.assertEqual(gui_core.youtube_visibility_label("UNLISTED"), "일부공개")
+        self.assertEqual(gui_core.youtube_visibility_label("private"), "비공개")
+        self.assertEqual(gui_core.youtube_visibility_label(""), "-")
+        self.assertEqual(gui_core.youtube_result_label("uploaded")[1], "업로드 완료")
+        self.assertEqual(gui_core.youtube_result_label("ok")[0], "uploaded")
+        self.assertEqual(gui_core.youtube_result_label("weird")[1], "weird")
+
+    def test_youtube_signature_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            sig1 = gui_core.youtube_signature(yt)
+            self.assertEqual(sig1, gui_core.youtube_signature(yt))
+            make_job(yt / "jobs" / "pending" / "new.json", {"id": "new", "title": "새 작업"})
+            self.assertNotEqual(sig1, gui_core.youtube_signature(yt))
+            self.assertEqual(gui_core.youtube_signature(Path(tmp) / "missing"), ())
+            self.assertEqual(gui_core.youtube_signature(None), ())
+
+    def test_youtube_commands(self):
+        yt = Path("/tmp/youtube-uploader")
+        up = gui_core.build_youtube_upload_command(sys.executable, yt)
+        self.assertEqual(up[0], sys.executable)
+        self.assertEqual(up[1], "-u")
+        self.assertEqual(up[2], str(yt / "youtube_runner.py"))
+        self.assertEqual(up[3:], [])
+        chk = gui_core.build_youtube_check_command(sys.executable, yt)
+        self.assertEqual(chk[3:], ["--check"])
+        pull = gui_core.build_youtube_git_pull_command(sys.executable)
+        self.assertEqual(pull[1], "-u")
+        self.assertEqual(pull[2], "-c")
+        self.assertIn("import youtube_runner", pull[3])
+        self.assertIn("git_pull", pull[3])
+
+    def test_open_youtube_chrome_uses_bat_on_windows(self):
+        launched = {}
+
+        def fake_popen(cmd, **kw):
+            launched["cmd"] = cmd
+            launched["kw"] = kw
+            return SimpleNamespace(pid=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            bat = yt / "start_chrome_youtube.bat"
+            bat.write_text("@echo off\n", encoding="utf-8")
+            ok, msg = gui_core.open_youtube_chrome(
+                yt, popen=fake_popen, platform_name="nt",
+                exists=lambda p: p == str(bat), cdp_checker=lambda port: False,
+            )
+            self.assertTrue(ok, msg)
+            self.assertEqual(launched["cmd"], ["cmd", "/c", str(bat)])
+            self.assertEqual(launched["kw"]["cwd"], str(yt))
+            self.assertIn("creationflags", launched["kw"])
+            # 이미 실행 중이면 띄우지 않는다
+            ok2, msg2 = gui_core.open_youtube_chrome(
+                yt, popen=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not launch")),
+                platform_name="nt", exists=lambda p: True, cdp_checker=lambda port: True,
+            )
+            self.assertTrue(ok2)
+            self.assertIn("이미 실행 중", msg2)
+
+    def test_open_youtube_chrome_direct_fallback(self):
+        launched = {}
+
+        def fake_popen(cmd, **kw):
+            launched["cmd"] = cmd
+            launched["kw"] = kw
+            return SimpleNamespace(pid=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            profile = Path(tmp) / "yt-profile"
+            cfg = {
+                "chrome_debug_url": "http://127.0.0.1:9299",
+                "studio_url": "https://studio.youtube.com",
+                "chrome_profile_dir": str(profile),
+            }
+            ok, msg = gui_core.open_youtube_chrome(
+                yt, cfg, env={"ProgramFiles": str(Path(tmp) / "pf")}, popen=fake_popen, platform_name="posix",
+                exists=lambda p: p.endswith("chrome.exe"), cdp_checker=lambda port: False,
+            )
+            self.assertTrue(ok, msg)
+            self.assertTrue(profile.exists())
+            self.assertIn("--remote-debugging-port=9299", launched["cmd"])
+            self.assertIn(f"--user-data-dir={profile}", launched["cmd"])
+            self.assertEqual(launched["cmd"][-1], "https://studio.youtube.com")
+            self.assertIn("start_new_session", launched["kw"])
+            # 크롬이 없으면 실패 메시지
+            ok2, msg2 = gui_core.open_youtube_chrome(
+                yt, cfg, popen=fake_popen, platform_name="posix", exists=lambda p: False, cdp_checker=lambda port: False,
+            )
+            self.assertFalse(ok2)
+            self.assertIn("Chrome", msg2)
+            # 폴더가 없으면 실패 메시지
+            ok3, msg3 = gui_core.open_youtube_chrome(
+                Path(tmp) / "missing", popen=fake_popen, cdp_checker=lambda port: False,
+            )
+            self.assertFalse(ok3)
+            self.assertIn("youtube-uploader", msg3)
+
+    def test_open_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            called = []
+            ok, msg = gui_core.open_folder(tmp, runner=lambda p: called.append(p))
+            self.assertTrue(ok, msg)
+            self.assertEqual(called, [tmp])
+            ok2, msg2 = gui_core.open_folder(tmp, runner=lambda p: called.append(p), platform_name="nt")
+            self.assertTrue(ok2, msg2)
+            ok3, msg3 = gui_core.open_folder(Path(tmp) / "nope", runner=lambda p: called.append(p))
+            self.assertFalse(ok3)
+            self.assertIn("찾을 수 없습니다", msg3)
+            ok4, msg4 = gui_core.open_folder(None)
+            self.assertFalse(ok4)
+
+
+class ProcessManagerYoutubeTests(unittest.TestCase):
+    """유튜브용 cwd 지정 run_oneshot · stop_oneshot 검증."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.yt_dir = self.root / "youtube-uploader"
+        self.yt_dir.mkdir()
+        self.events: queue.Queue = queue.Queue()
+        self.logs: list = []
+        self.oneshots: list = []
+        self.manager = None
+
+    def tearDown(self):
+        try:
+            if self.manager:
+                self.manager.shutdown(timeout=2.0)
+        except Exception:
+            pass
+        self.tmp.cleanup()
+
+    def _emit(self, kind, **payload):
+        self.events.put((kind, payload))
+
+    def _drain(self):
+        while True:
+            try:
+                kind, payload = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "log":
+                self.logs.append((payload.get("source"), payload.get("text")))
+            elif kind == "oneshot":
+                self.oneshots.append(payload)
+
+    def _texts(self):
+        return [t for _, t in self.logs]
+
+    def _make(self):
+        self.manager = gui_core.ProcessManager(self.root, self._emit, python_exe=sys.executable)
+        return self.manager
+
+    def test_oneshot_runs_in_custom_cwd_with_utf8_and_source(self):
+        mgr = self._make()
+        code = (
+            "import os, sys; print('cwd=' + os.getcwd(), flush=False); "
+            "print('utf8=' + str(os.environ.get('PYTHONUTF8')), flush=False); "
+            "print('한글 유튜브 로그', flush=False)"
+        )
+        self.assertTrue(mgr.run_oneshot(
+            "yt_check", [sys.executable, "-u", "-c", code], label="유튜브 확인",
+            source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
+        ))
+        self.assertTrue(wait_until(
+            lambda: (self._drain(), len(self.oneshots) >= 2 and self.oneshots[-1].get("running") is False)[1],
+            timeout=6.0,
+        ), self.oneshots)
+        self._drain()
+        self.assertTrue(all(src == gui_core.SOURCE_YOUTUBE for src, _ in self.logs), self.logs)
+        texts = self._texts()
+        self.assertTrue(any("cwd=" + str(self.yt_dir) in t for t in texts), texts)
+        self.assertTrue(any("utf8=1" in t for t in texts), texts)
+        self.assertIn("한글 유튜브 로그", texts)
+        self.assertIn("유튜브 확인 완료", " | ".join(texts))
+        self.assertEqual(self.oneshots[-1]["rc"], 0)
+
+    def test_stop_oneshot_terminates_and_logs_stopped(self):
+        mgr = self._make()
+        code = "import time; print('yt sleeping', flush=False); time.sleep(60)"
+        self.assertTrue(mgr.run_oneshot(
+            "yt_upload", [sys.executable, "-u", "-c", code], label="유튜브 업로드",
+            source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
+        ))
+        self.assertTrue(wait_until(lambda: (self._drain(), any("yt sleeping" in t for t in self._texts()))[1], timeout=6.0))
+        self.assertTrue(mgr.is_oneshot_running("yt_upload"))
+        start = time.time()
+        self.assertTrue(mgr.stop_oneshot("yt_upload", timeout=5.0))
+        self.assertLess(time.time() - start, 6.0)
+        self.assertTrue(wait_until(
+            lambda: (self._drain(), len(self.oneshots) >= 2 and self.oneshots[-1].get("running") is False)[1],
+            timeout=6.0,
+        ), self.oneshots)
+        self._drain()
+        self.assertTrue(any("유튜브 업로드 작업을 중지했습니다" in t for t in self._texts()), self._texts())
+        self.assertFalse(mgr.is_oneshot_running("yt_upload"))
+        # 이미 끝난 작업은 다시 중지해도 False
+        self.assertFalse(mgr.stop_oneshot("yt_upload"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

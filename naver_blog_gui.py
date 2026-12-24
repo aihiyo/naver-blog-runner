@@ -11,8 +11,12 @@
   · 계정 카드 (moonikotin 9222 · gkwlgh20 9224): 크롬 CDP 상태, 러너 상태, 대기 원고 수,
     [크롬 열기] / [러너 시작·중지]
   · 탭: 대기 원고(jobs/pending) · 최근 완료(jobs/done) · 실패(jobs/failed) — 파일명·계정·제목·모드·상태·시각
+  · 🎬 유튜브 탭: youtube-uploader 폴더(../youtube-uploader 자동 탐색 또는 [폴더 선택] → gui_config.json 저장),
+    크롬 CDP 9226 상태, 대기/완료/실패 건수, 최근 결과, [유튜브 크롬 열기] · [로그인/채널 확인 --check] ·
+    [유튜브 업로드 실행(git pull → youtube_runner.py)] · [실행 중지] · [새로고침] · [폴더 열기],
+    대기 작업(jobs/pending) · 최근 결과(jobs/results) 목록. 블로그 러너(9222·9224)와는 완전히 별개다.
   · 실시간 로그: python -u (버퍼링 없음) 로 받은 러너 출력을 한 줄씩 즉시 표시,
-    전체 / moonikotin / gkwlgh20 / 시스템 필터, 자동 스크롤 토글, 로그 지우기
+    전체 / moonikotin / gkwlgh20 / 유튜브 / 시스템 필터, 자동 스크롤 토글, 로그 지우기
   · 창을 닫으면 실행 중인 러너 subprocess 를 확인 후 정리 (크롬은 로그인 유지 위해 그대로 둠)
 """
 
@@ -121,6 +125,18 @@ class RunnerGuiApp:
         self.cfg = gui_core.load_config(self.root_dir)
         self.accounts = list(gui_core.DEFAULT_ACCOUNTS)
         self.ports = gui_core.account_ports(self.cfg, self.accounts)
+        # 유튜브 업로더(youtube-uploader) — 블로그 러너와 별개 폴더·크롬(CDP 9226)
+        self.gui_cfg = gui_core.load_gui_config(self.root_dir)
+        self.yt_dir, self.yt_source = gui_core.detect_youtube_dir(self.root_dir, self.gui_cfg)
+        self.yt_cfg = gui_core.read_youtube_config(self.yt_dir)
+        self.yt_port = gui_core.youtube_port(self.yt_dir, self.yt_cfg)
+        self._yt_exists = gui_core.is_youtube_dir(self.yt_dir)
+        self._yt_cdp = None
+        self._yt_signature = None
+        self._yt_stop_requested = False
+        self.yt_view = None
+        self.yt_tabs: dict = {}
+        self.yt_trees: list = []
         self.theme_name = "dark"
         self.colors = dict(THEMES[self.theme_name])
 
@@ -155,6 +171,7 @@ class RunnerGuiApp:
         self._update_top_buttons()
         self._update_all_cards()
         self.refresh_jobs(force=True)
+        self.refresh_youtube(force=True)
         self._system_log("네이버 블로그 러너 GUI 시작 — [전체 시작]으로 크롬·러너를 켤 수 있습니다.")
 
         if start_workers:
@@ -222,6 +239,7 @@ class RunnerGuiApp:
         self._configure_tree_tags()
         self.theme_btn.configure(text="밝게 보기" if self.theme_name == "dark" else "어둡게 보기")
         self._update_all_cards()
+        self._update_youtube_ui()
         self._rerender_log()
 
     def toggle_theme(self) -> None:
@@ -334,13 +352,16 @@ class RunnerGuiApp:
             "done": c["text"],
             "drafted": c["success"],
             "published": c["success"],
+            "uploaded": c["success"],
             "failed": c["danger"],
             "login_required": c["warn"],
+            "aborted_channel": c["warn"],
             "error": c["danger"],
             "empty": c["muted"],
         }
-        for info in self.jobs_tabs.values():
-            tree = info["tree"]
+        trees = [info["tree"] for info in self.jobs_tabs.values()]
+        trees.extend(self.yt_trees or [])
+        for tree in trees:
             for key, color in tag_colors.items():
                 tree.tag_configure(key, foreground=color)
 
@@ -393,7 +414,7 @@ class RunnerGuiApp:
         self._bind(title, bg="surface", fg="text")
         subtitle = tk.Label(
             left,
-            text="moonikotin · gkwlgh20  ·  실시간 로그 · 원고 대기열 · 크롬 CDP 상태",
+            text="moonikotin · gkwlgh20 · 🎬 유튜브 9226  ·  실시간 로그 · 원고 대기열 · 크롬 CDP 상태",
             font=self.font_small, anchor="w",
         )
         subtitle.pack(anchor="w", pady=(2, 0))
@@ -551,6 +572,158 @@ class RunnerGuiApp:
         self.pending_tree = self.jobs_tabs["pending"]["tree"]
         self.done_tree = self.jobs_tabs["done"]["tree"]
         self.failed_tree = self.jobs_tabs["failed"]["tree"]
+        self._build_youtube_tab(self.notebook)
+
+    # ------------------------------------------------------------ 🎬 유튜브 탭
+
+    def _build_youtube_tab(self, notebook) -> None:
+        """youtube-uploader(CDP 9226) 제어·모니터링 탭. 폴더가 없어도 절대 죽지 않고 안내만 보여준다."""
+        tab = tk.Frame(notebook)
+        self._bind(tab, bg="surface")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(4, weight=1)
+        self.yt_tab = tab
+
+        # 0) 폴더 경로 + [폴더 선택] / [📂 폴더 열기]
+        path_bar = tk.Frame(tab)
+        path_bar.grid(row=0, column=0, sticky="ew", padx=6, pady=(8, 2))
+        self._bind(path_bar, bg="surface")
+        folder_lab = tk.Label(path_bar, text="유튜브 폴더", font=self.font_small, anchor="w")
+        self._bind(folder_lab, bg="surface", fg="muted")
+        self.yt_path_label = tk.Label(path_bar, text=str(self.yt_dir), font=self.font_small, anchor="w")
+        self._bind(self.yt_path_label, bg="surface", fg="text")
+        self.yt_open_btn = ttk.Button(
+            path_bar, text="📂 폴더 열기", command=self.do_yt_open_folder, style="Filter.TButton",
+        )
+        self.yt_pick_btn = ttk.Button(
+            path_bar, text="폴더 선택", command=self.do_yt_pick_folder, style="Filter.TButton",
+        )
+        # 버튼을 먼저 자리에 잡아 두어 긴 경로 때문에 버튼이 밀리지 않게 한다
+        self.yt_open_btn.pack(side="right")
+        self.yt_pick_btn.pack(side="right", padx=(0, 6))
+        folder_lab.pack(side="left")
+        self.yt_path_label.pack(side="left", padx=(8, 8))
+
+        # 1) 상태: 크롬 CDP 9226 + 대기/완료/실패 건수
+        status_bar = tk.Frame(tab)
+        status_bar.grid(row=1, column=0, sticky="ew", padx=6, pady=(2, 2))
+        self._bind(status_bar, bg="surface")
+        cdp_lab = tk.Label(status_bar, text="크롬 CDP", font=self.font_small, anchor="w")
+        cdp_lab.pack(side="left")
+        self._bind(cdp_lab, bg="surface", fg="muted")
+        self.yt_cdp_dot = tk.Label(status_bar, text="●", font=self.font_small, anchor="w")
+        self.yt_cdp_dot.pack(side="left", padx=(6, 4))
+        self._bind(self.yt_cdp_dot, bg="surface", fg="muted")
+        self.yt_cdp_text = tk.Label(status_bar, text="확인 중...", font=self.font_small, anchor="w")
+        self.yt_cdp_text.pack(side="left")
+        self._bind(self.yt_cdp_text, bg="surface", fg="text")
+        self.yt_counts_label = tk.Label(
+            status_bar, text="대기 0건 · 완료 0건 · 실패 0건", font=self.font_small, anchor="w",
+        )
+        self.yt_counts_label.pack(side="left", padx=(16, 0))
+        self._bind(self.yt_counts_label, bg="surface", fg="muted")
+
+        # 2) 최근 결과 / 안내 문구
+        info_bar = tk.Frame(tab)
+        info_bar.grid(row=2, column=0, sticky="ew", padx=6, pady=(2, 2))
+        self._bind(info_bar, bg="surface")
+        self.yt_info_label = tk.Label(
+            info_bar, text="최근 결과: —", font=self.font_small, anchor="w", justify="left",
+        )
+        self.yt_info_label.pack(side="left")
+        self._bind(self.yt_info_label, bg="surface", fg="muted")
+
+        # 3) 원클릭 버튼
+        act = tk.Frame(tab)
+        act.grid(row=3, column=0, sticky="ew", padx=6, pady=(4, 6))
+        self._bind(act, bg="surface")
+        self.yt_chrome_btn = ttk.Button(
+            act, text=f"▶ 유튜브 크롬 열기 ({self.yt_port})", command=self.do_yt_open_chrome, style="Accent.TButton",
+        )
+        self.yt_check_btn = ttk.Button(
+            act, text="🔍 로그인/채널 확인", command=self.do_yt_check, style="Card.TButton",
+        )
+        self.yt_upload_btn = ttk.Button(
+            act, text="⬆ 유튜브 업로드 실행", command=self.do_yt_upload, style="Card.TButton",
+        )
+        self.yt_stop_btn = ttk.Button(
+            act, text="■ 실행 중지", command=self.do_yt_stop, style="Danger.TButton",
+        )
+        self.yt_refresh_btn = ttk.Button(
+            act, text="↻ 새로고침", command=self.do_yt_refresh, style="Filter.TButton",
+        )
+        for btn in (
+            self.yt_chrome_btn, self.yt_check_btn, self.yt_upload_btn, self.yt_stop_btn, self.yt_refresh_btn,
+        ):
+            btn.pack(side="left", padx=(0, 6))
+
+        # 4) 대기 작업 · 최근 결과 (내부 탭)
+        self.yt_notebook = ttk.Notebook(tab)
+        self.yt_notebook.grid(row=4, column=0, sticky="nsew", padx=6, pady=(0, 8))
+        self.yt_tabs = {}
+        self.yt_trees = []
+        specs = (
+            (
+                "pending", "대기 작업", "대기 중인 유튜브 작업이 없습니다.",
+                (
+                    ("filename", "파일명", 250, "w", False),
+                    ("title", "제목", 380, "w", True),
+                    ("expected", "기대 채널", 130, "center", False),
+                    ("visibility", "공개", 70, "center", False),
+                    ("time", "등록", 90, "center", False),
+                ),
+            ),
+            (
+                "results", "최근 결과", "아직 유튜브 결과가 없습니다.",
+                (
+                    ("status", "상태", 120, "center", False),
+                    ("channel", "채널", 130, "center", False),
+                    ("title", "제목", 250, "w", True),
+                    ("url", "결과 URL", 210, "w", False),
+                    ("error", "오류 요약", 240, "w", True),
+                    ("time", "시각", 90, "center", False),
+                ),
+            ),
+        )
+        for kind, label, empty_msg, columns in specs:
+            sub = tk.Frame(self.yt_notebook)
+            self._bind(sub, bg="surface")
+            sub.columnconfigure(0, weight=1)
+            sub.rowconfigure(1, weight=1)
+
+            bar = tk.Frame(sub)
+            bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=6, pady=(6, 4))
+            self._bind(bar, bg="surface")
+            count_lbl = tk.Label(bar, text="0건", font=self.font_small, anchor="w")
+            count_lbl.pack(side="left")
+            self._bind(count_lbl, bg="surface", fg="muted")
+            refresh_btn = ttk.Button(
+                bar, text="새로고침", command=self.do_yt_refresh, style="Filter.TButton",
+            )
+            refresh_btn.pack(side="right")
+
+            col_ids = tuple(col[0] for col in columns)
+            tree = ttk.Treeview(sub, columns=col_ids, show="headings", selectmode="browse", height=5)
+            for col, text, width, anchor, stretch in columns:
+                tree.heading(col, text=text, anchor=anchor)
+                tree.column(col, width=width, minwidth=50, anchor=anchor, stretch=stretch)
+            tree.grid(row=1, column=0, sticky="nsew", padx=(6, 0), pady=(0, 6))
+            scrollbar = ttk.Scrollbar(sub, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=scrollbar.set)
+            scrollbar.grid(row=1, column=1, sticky="ns", padx=(0, 6), pady=(0, 6))
+
+            self.yt_notebook.add(sub, text=f"  {label} (0)  ")
+            self.yt_tabs[kind] = {
+                "tab": sub,
+                "tree": tree,
+                "label": label,
+                "count": count_lbl,
+                "empty": empty_msg,
+            }
+            self.yt_trees.append(tree)
+        self.yt_pending_tree = self.yt_tabs["pending"]["tree"]
+        self.yt_results_tree = self.yt_tabs["results"]["tree"]
+        notebook.add(tab, text=f"  {gui_core.YOUTUBE_TAB_LABEL}  ")
 
     def _build_log(self) -> None:
         card = self._card(self.container)
@@ -570,7 +743,7 @@ class RunnerGuiApp:
         filters.pack(side="left", padx=(16, 0))
         self._bind(filters, bg="surface")
         self.filter_buttons: dict = {}
-        for src in [gui_core.SOURCE_ALL, *self.accounts, gui_core.SOURCE_SYSTEM]:
+        for src in [gui_core.SOURCE_ALL, *self.accounts, gui_core.SOURCE_YOUTUBE, gui_core.SOURCE_SYSTEM]:
             btn = ttk.Button(
                 filters, text=src,
                 command=lambda s=src: self._set_log_filter(s),
@@ -632,6 +805,8 @@ class RunnerGuiApp:
                     return
                 status[acct] = gui_core.check_cdp(self.ports[acct])
             self._emit("cdp", status=status)
+            if self._yt_exists:
+                self._emit("yt_cdp", up=gui_core.check_cdp(self.yt_port))
             if self._workers_stop.wait(self.CDP_POLL_SECONDS):
                 return
 
@@ -644,6 +819,7 @@ class RunnerGuiApp:
             return
         try:
             self.refresh_jobs(force=False)
+            self.refresh_youtube(force=False)
         except Exception:
             pass
         self._jobs_after_id = self.tk_root.after(self.JOBS_POLL_MS, self._jobs_poll_tick)
@@ -664,7 +840,10 @@ class RunnerGuiApp:
                     source = payload.get("source", gui_core.SOURCE_SYSTEM)
                     rec = self._append_log(source, payload.get("text", ""))
                     need_scroll = True
-                    if source != gui_core.SOURCE_SYSTEM and "결과 저장" in (rec.text if rec else ""):
+                    if source == gui_core.SOURCE_YOUTUBE:
+                        if rec is not None and "결과 저장" in rec.text:
+                            self.refresh_youtube(force=True)
+                    elif source != gui_core.SOURCE_SYSTEM and "결과 저장" in (rec.text if rec else ""):
                         self.refresh_jobs(force=True)
                 elif kind == "status":
                     acct = payload.get("account")
@@ -678,19 +857,33 @@ class RunnerGuiApp:
                         if acct in self._cdp_state:
                             self._cdp_state[acct] = bool(up)
                     self._update_all_cards()
+                elif kind == "yt_cdp":
+                    up = payload.get("up")
+                    self._yt_cdp = None if up is None else bool(up)
+                    self._update_youtube_ui()
                 elif kind == "oneshot":
                     key = payload.get("key")
-                    if payload.get("running"):
+                    running = bool(payload.get("running"))
+                    rc = payload.get("rc")
+                    if running:
                         self._oneshot_busy.add(key)
                     else:
                         self._oneshot_busy.discard(key)
+                        if key == "yt_pull":
+                            # git pull 이 끝나면(성공 여부와 무관하게) youtube_runner.py 업로드를 이어서 시작한다.
+                            if rc not in (0, None):
+                                self._system_log(
+                                    f"유튜브 git pull 이 완료되지 않았습니다 (코드 {rc}) — 로컬 상태로 업로드를 계속합니다.",
+                                    "WARN",
+                                )
+                            if not self._yt_stop_requested:
+                                self._start_yt_upload_oneshot()
                     self._update_top_buttons()
-                    if key == "git_pull" and not payload.get("running") and payload.get("rc") == 0:
+                    if not running and key == "git_pull" and rc == 0:
                         self.refresh_jobs(force=True)
                         pending_n = len(self.jobs_view.pending) if self.jobs_view else 0
                         self._system_log(f"새 원고 받기 완료 — 대기 원고 {pending_n}건.")
-                    if key == "brand_connect" and not payload.get("running"):
-                        rc = payload.get("rc")
+                    if not running and key == "brand_connect":
                         if rc == 3:
                             self._system_log(
                                 "브랜드 커넥트 동기화를 건너뛰었습니다 — 다른 러너가 원고를 쓰는 중입니다. "
@@ -701,6 +894,10 @@ class RunnerGuiApp:
                                 "브랜드 커넥트 동기화가 완료되지 않았습니다(미로그인·네트워크 등 — 위 로그 확인). "
                                 "블로그 러너는 그대로 계속 동작합니다.", "WARN",
                             )
+                    if not running and key == "yt_upload":
+                        self._on_yt_upload_finished(rc)
+                    if not running and key == "yt_check":
+                        self._on_yt_check_finished(rc)
                 elif kind == "batch":
                     self._batch_busy = False
                     self._update_top_buttons()
@@ -838,6 +1035,7 @@ class RunnerGuiApp:
         self.top_stop_btn.configure(state=batch_state)
         self.top_git_btn.configure(state="disabled" if "git_pull" in self._oneshot_busy else "normal")
         self.top_brand_btn.configure(state="disabled" if "brand_connect" in self._oneshot_busy else "normal")
+        self._update_youtube_buttons()
 
     # ------------------------------------------------------------ 원고 목록
 
@@ -1021,6 +1219,360 @@ class RunnerGuiApp:
             return False
         cmd = gui_core.build_brand_connect_auto_command(self.mgr.python_exe, self.root_dir)
         return self.mgr.run_oneshot("brand_connect", cmd, label="브랜드 커넥트 자동 동기화")
+
+    # ------------------------------------------------------------ 🎬 유튜브 (youtube-uploader)
+
+    def _yt_log(self, message: str, level: str = "SYS") -> None:
+        self._system_log(f"[유튜브] {message}", level)
+
+    def _yt_any_busy(self) -> bool:
+        return any(
+            k in self._oneshot_busy or self.mgr.is_oneshot_running(k)
+            for k in ("yt_pull", "yt_upload", "yt_check")
+        )
+
+    def _update_youtube_buttons(self) -> None:
+        if not getattr(self, "yt_upload_btn", None):
+            return
+        exists = bool(self._yt_exists)
+        busy_pull = "yt_pull" in self._oneshot_busy or self.mgr.is_oneshot_running("yt_pull")
+        busy_upload = "yt_upload" in self._oneshot_busy or self.mgr.is_oneshot_running("yt_upload")
+        busy_check = "yt_check" in self._oneshot_busy or self.mgr.is_oneshot_running("yt_check")
+        uploading = busy_pull or busy_upload
+        any_busy = uploading or busy_check
+        self.yt_pick_btn.configure(state="normal")
+        self.yt_open_btn.configure(state="normal" if exists else "disabled")
+        self.yt_refresh_btn.configure(state="normal" if exists else "disabled")
+        self.yt_chrome_btn.configure(state="normal" if exists else "disabled")
+        self.yt_check_btn.configure(state="normal" if exists and not any_busy else "disabled")
+        self.yt_upload_btn.configure(state="normal" if exists and not any_busy else "disabled")
+        self.yt_stop_btn.configure(state="normal" if any_busy else "disabled")
+
+    def _update_youtube_ui(self) -> None:
+        if not getattr(self, "yt_tab", None):
+            return
+        c = self.colors
+        exists = bool(self._yt_exists)
+        self._set_label(
+            self.yt_path_label,
+            text=str(self.yt_dir) + ("" if exists else "   (폴더 없음)"),
+            fg=c["text"] if exists else c["warn"],
+        )
+        self.yt_chrome_btn.configure(text=f"▶ 유튜브 크롬 열기 ({self.yt_port})")
+
+        view = self.yt_view
+        if not exists:
+            self._set_label(self.yt_cdp_dot, fg=c["muted_dot"])
+            self._set_label(self.yt_cdp_text, text=f"폴더 없음 (CDP {self.yt_port})", fg=c["muted"])
+            self._set_label(self.yt_counts_label, text="대기 0건 · 완료 0건 · 실패 0건", fg=c["muted"])
+            self._set_label(
+                self.yt_info_label,
+                text=(
+                    "youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하거나 "
+                    "git clone https://github.com/aihiyo/youtube-uploader.git 후 새로고침하세요."
+                ),
+                fg=c["warn"],
+            )
+        else:
+            cdp = self._yt_cdp
+            if cdp is True:
+                self._set_label(self.yt_cdp_dot, fg=c["success"])
+                self._set_label(self.yt_cdp_text, text=f"실행 중 (CDP {self.yt_port})", fg=c["text"])
+            elif cdp is False:
+                self._set_label(self.yt_cdp_dot, fg=c["muted_dot"])
+                self._set_label(self.yt_cdp_text, text=f"미실행 (CDP {self.yt_port})", fg=c["muted"])
+            else:
+                self._set_label(self.yt_cdp_dot, fg=c["warn"])
+                self._set_label(self.yt_cdp_text, text=f"확인 중... (CDP {self.yt_port})", fg=c["muted"])
+            pend_n = len(view.pending) if view else 0
+            done_n = view.done_count if view else 0
+            fail_n = view.failed_count if view else 0
+            self._set_label(
+                self.yt_counts_label, text=f"대기 {pend_n}건 · 완료 {done_n}건 · 실패 {fail_n}건", fg=c["muted"],
+            )
+            latest = view.latest if view else None
+            if latest:
+                detail = latest.url or latest.error or ""
+                text = f"최근 결과: {latest.status_label}"
+                if latest.channel_name and latest.channel_name != "-":
+                    text += f" · {latest.channel_name}"
+                if detail:
+                    text += f" · {detail[:90]}"
+                if latest.time_label:
+                    text += f" ({latest.time_label})"
+                color_key = {"uploaded": "success", "failed": "danger", "error": "danger"}.get(latest.status, "warn")
+                self._set_label(self.yt_info_label, text=text, fg=c[color_key])
+            else:
+                self._set_label(self.yt_info_label, text="최근 결과: 없음", fg=c["muted"])
+
+        pending_entries = list(view.pending) if (exists and view) else []
+        result_entries = list(view.results) if (exists and view) else []
+        missing_msg = "youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요."
+
+        p_info = self.yt_tabs.get("pending")
+        r_info = self.yt_tabs.get("results")
+        if p_info:
+            self.yt_notebook.tab(p_info["tab"], text=f"  {p_info['label']} ({len(pending_entries)})  ")
+            newest = pending_entries[0].time_label if pending_entries else ""
+            p_info["count"].configure(text=f"{len(pending_entries)}건" + (f" · 최신 {newest}" if newest else ""))
+            tree = p_info["tree"]
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
+            if not pending_entries:
+                tree.insert("", "end", values=("", missing_msg if not exists else p_info["empty"], "", "", ""), tags=("empty",))
+            else:
+                for e in pending_entries:
+                    tree.insert(
+                        "", "end",
+                        values=(e.filename, e.title, e.expected_channel, e.visibility_label, e.time_label),
+                        tags=("pending",) if e.ok else ("error",),
+                    )
+        if r_info:
+            self.yt_notebook.tab(r_info["tab"], text=f"  {r_info['label']} ({len(result_entries)})  ")
+            newest = result_entries[0].time_label if result_entries else ""
+            r_info["count"].configure(text=f"{len(result_entries)}건" + (f" · 최신 {newest}" if newest else ""))
+            tree = r_info["tree"]
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
+            if not result_entries:
+                tree.insert(
+                    "", "end",
+                    values=(missing_msg if not exists else r_info["empty"], "", "", "", "", ""),
+                    tags=("empty",),
+                )
+            else:
+                for e in result_entries:
+                    tree.insert(
+                        "", "end",
+                        values=(e.status_label, e.channel_name, e.title, e.url, e.error, e.time_label),
+                        tags=(e.status,),
+                    )
+        tab_text = f"  {gui_core.YOUTUBE_TAB_LABEL} ({len(pending_entries)})  " if exists else f"  {gui_core.YOUTUBE_TAB_LABEL}  "
+        self.notebook.tab(self.yt_tab, text=tab_text)
+        self._update_youtube_buttons()
+
+    def refresh_youtube(self, force: bool = False) -> bool:
+        """유튜브 대기/결과 목록을 다시 읽는다. 폴더가 없거나 깨져도 예외를 내지 않는다."""
+        exists_now = gui_core.is_youtube_dir(self.yt_dir)
+        if exists_now != self._yt_exists:
+            self._yt_exists = exists_now
+            self.yt_cfg = gui_core.read_youtube_config(self.yt_dir)
+            self.yt_port = gui_core.youtube_port(self.yt_dir, self.yt_cfg)
+            self._yt_cdp = None
+            self._yt_signature = None
+            force = True
+        sig = gui_core.youtube_signature(self.yt_dir) if self._yt_exists else None
+        if not force and sig == self._yt_signature and self.yt_view is not None:
+            return False
+        self._yt_signature = sig
+        try:
+            view = gui_core.collect_youtube_jobs(self.yt_dir) if self._yt_exists else gui_core.YoutubeCollection()
+        except Exception as exc:
+            self._yt_log(f"유튜브 작업 목록을 읽지 못했습니다: {type(exc).__name__}: {exc}", "ERROR")
+            return False
+        self.yt_view = view
+        self._update_youtube_ui()
+        return True
+
+    def do_yt_open_chrome(self) -> None:
+        if not self._yt_exists:
+            self._yt_log("youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요.", "WARN")
+            return
+        threading.Thread(target=self._yt_open_chrome_worker, daemon=True).start()
+
+    def _yt_open_chrome_worker(self) -> bool:
+        try:
+            ok, msg = gui_core.open_youtube_chrome(self.yt_dir, self.yt_cfg, popen=self._chrome_popen)
+        except Exception as exc:
+            ok, msg = False, f"유튜브 크롬 실행 오류: {type(exc).__name__}: {exc}"
+        self._yt_log(msg, "INFO" if ok else "ERROR")
+        if not ok:
+            return False
+        if gui_core.check_cdp(self.yt_port):
+            self._emit("yt_cdp", up=True)
+            return True
+        self._yt_log(f"유튜브 크롬 연결을 기다리는 중... (CDP {self.yt_port})", "INFO")
+        up = gui_core.wait_for_ports({"youtube": self.yt_port}, timeout=self.CHROME_WAIT_SECONDS, interval=0.7)
+        if up.get("youtube"):
+            self._emit("yt_cdp", up=True)
+            self._yt_log(f"유튜브 크롬 연결 확인 (CDP {self.yt_port}).", "INFO")
+            return True
+        self._emit("yt_cdp", up=False)
+        self._yt_log(
+            f"유튜브 크롬이 연결되지 않았습니다 (CDP {self.yt_port}) — 크롬 창과 Google 로그인을 확인하세요.", "WARN",
+        )
+        return False
+
+    def do_yt_check(self) -> None:
+        if not self._yt_exists:
+            self._yt_log("youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요.", "WARN")
+            return
+        if self._yt_any_busy():
+            self._yt_log("유튜브 작업이 이미 진행 중입니다.", "WARN")
+            return
+        self._yt_stop_requested = False
+        threading.Thread(target=self._yt_check_worker, daemon=True).start()
+
+    def _yt_check_worker(self) -> None:
+        # 크롬(9226)이 꺼져 있으면 먼저 띄우고 최대 20초 기다린 뒤 --check 를 실행한다.
+        try:
+            if not gui_core.check_cdp(self.yt_port):
+                self._yt_open_chrome_worker()
+        except Exception as exc:
+            self._yt_log(f"유튜브 크롬 확인 오류: {type(exc).__name__}: {exc}", "WARN")
+        cmd = gui_core.build_youtube_check_command(self.mgr.python_exe, self.yt_dir)
+        self.mgr.run_oneshot(
+            "yt_check", cmd, label="유튜브 로그인/채널 확인", source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
+        )
+
+    def do_yt_upload(self) -> None:
+        if not self._yt_exists:
+            self._yt_log("youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요.", "WARN")
+            return
+        if self._yt_any_busy():
+            self._yt_log("유튜브 작업이 이미 진행 중입니다.", "WARN")
+            return
+        self._yt_stop_requested = False
+        cmd = gui_core.build_youtube_git_pull_command(self.mgr.python_exe)
+        started = self.mgr.run_oneshot(
+            "yt_pull", cmd, label="유튜브 git pull", source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
+        )
+        if not started:
+            self._yt_log("유튜브 업로드를 시작하지 못했습니다 — 실시간 로그를 확인하세요.", "ERROR")
+
+    def _start_yt_upload_oneshot(self) -> None:
+        if self.mgr.is_oneshot_running("yt_upload"):
+            return
+        cmd = gui_core.build_youtube_upload_command(self.mgr.python_exe, self.yt_dir)
+        self.mgr.run_oneshot(
+            "yt_upload", cmd, label="유튜브 업로드", source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
+        )
+
+    def do_yt_stop(self) -> None:
+        self._yt_stop_requested = True
+        keys = [k for k in ("yt_pull", "yt_upload", "yt_check") if self.mgr.is_oneshot_running(k)]
+        if not keys:
+            self._yt_log("중지할 유튜브 작업이 없습니다.")
+            return
+        threading.Thread(target=self._yt_stop_worker, args=(keys,), daemon=True).start()
+
+    def _yt_stop_worker(self, keys) -> None:
+        for key in keys:
+            try:
+                self.mgr.stop_oneshot(key, timeout=5.0)
+            except Exception:
+                pass
+
+    def do_yt_refresh(self) -> None:
+        self.refresh_youtube(force=True)
+        if self._yt_exists:
+            threading.Thread(target=self._yt_poll_cdp_once, daemon=True).start()
+
+    def _yt_poll_cdp_once(self) -> None:
+        try:
+            up = gui_core.check_cdp(self.yt_port)
+        except Exception:
+            up = False
+        self._emit("yt_cdp", up=up)
+
+    def do_yt_open_folder(self) -> None:
+        ok, msg = gui_core.open_folder(self.yt_dir)
+        self._yt_log(msg, "INFO" if ok else "WARN")
+
+    def do_yt_pick_folder(self) -> None:
+        initial = str(self.yt_dir) if self._yt_exists else str(self.root_dir.parent)
+        try:
+            chosen = self._ask_directory(initial)
+        except Exception as exc:
+            self._yt_log(f"폴더 선택 창을 열지 못했습니다: {type(exc).__name__}: {exc}", "WARN")
+            return
+        if not chosen:
+            return
+        self.set_youtube_dir(chosen)
+
+    def _ask_directory(self, initialdir: str = "") -> str:
+        from tkinter import filedialog
+        kwargs = {"title": "youtube-uploader 폴더 선택"}
+        if initialdir:
+            kwargs["initialdir"] = initialdir
+        return filedialog.askdirectory(**kwargs) or ""
+
+    def set_youtube_dir(self, path) -> bool:
+        """선택한 youtube-uploader 폴더를 검증하고 gui_config.json 에 저장한다."""
+        try:
+            candidate = Path(path).expanduser()
+        except Exception:
+            candidate = Path(str(path))
+        if not gui_core.is_youtube_dir(candidate):
+            msg = (
+                "youtube-uploader 폴더가 아닙니다 (youtube_runner.py 또는 jobs 폴더가 없음):\n"
+                f"{candidate}"
+            )
+            self._yt_log(msg.replace("\n", " "), "WARN")
+            try:
+                messagebox.showwarning(APP_TITLE, msg, parent=self.tk_root)
+            except Exception:
+                pass
+            return False
+        try:
+            self.yt_dir = candidate.resolve()
+        except OSError:
+            self.yt_dir = candidate
+        self.gui_cfg["youtube_dir"] = str(self.yt_dir)
+        saved = gui_core.save_gui_config(self.root_dir, {"youtube_dir": str(self.yt_dir)})
+        self.yt_cfg = gui_core.read_youtube_config(self.yt_dir)
+        self.yt_port = gui_core.youtube_port(self.yt_dir, self.yt_cfg)
+        self._yt_exists = True
+        self.yt_source = "saved"
+        self._yt_cdp = None
+        self._yt_signature = None
+        self.yt_view = None
+        self.refresh_youtube(force=True)
+        note = "gui_config.json 저장" if saved else "gui_config.json 저장 실패"
+        self._yt_log(f"유튜브 폴더 설정: {self.yt_dir} (CDP {self.yt_port}, {note})", "INFO" if saved else "WARN")
+        return True
+
+    def _on_yt_upload_finished(self, rc) -> None:
+        self.refresh_youtube(force=True)
+        if rc == gui_core.YT_EXIT_OK:
+            self._yt_log("유튜브 업로드 작업이 끝났습니다.", "INFO")
+        elif rc == gui_core.YT_EXIT_LOGIN_REQUIRED:
+            self._yt_log("유튜브 로그인 필요 — 크롬 창에서 Google 로그인 후 다시 실행하세요.", "WARN")
+        elif rc == gui_core.YT_EXIT_CHANNEL_ABORT:
+            self._yt_log(
+                "채널 안전장치로 중단됐습니다 — 유튜브 스튜디오 오른쪽 위에서 올릴 채널로 전환한 뒤 다시 실행하세요.",
+                "WARN",
+            )
+        elif rc == gui_core.YT_EXIT_CDP_UNAVAILABLE:
+            self._yt_log(
+                f"유튜브 크롬(CDP {self.yt_port}) 연결 실패 — [▶ 유튜브 크롬 열기] 후 다시 실행하세요.", "WARN",
+            )
+        elif rc == gui_core.YT_EXIT_DUPLICATE:
+            self._yt_log("이미 다른 유튜브 러너가 실행 중입니다 (중복 실행 차단).", "WARN")
+        elif self._yt_stop_requested:
+            self._yt_log("유튜브 업로드를 중지했습니다.")
+        else:
+            self._yt_log(
+                f"유튜브 업로드가 정상 종료되지 않았습니다 (코드 {rc}) — 실시간 로그와 최근 결과를 확인하세요.", "WARN",
+            )
+        self._yt_stop_requested = False
+
+    def _on_yt_check_finished(self, rc) -> None:
+        if rc == gui_core.YT_EXIT_OK:
+            self._yt_log("로그인/채널 확인 OK — 위 로그에서 활성 채널을 확인하세요.", "INFO")
+        elif rc == gui_core.YT_EXIT_LOGIN_REQUIRED:
+            self._yt_log("유튜브 로그인 필요 — 크롬 창에서 Google 로그인 후 다시 확인하세요.", "WARN")
+        elif rc == gui_core.YT_EXIT_CDP_UNAVAILABLE:
+            self._yt_log(
+                f"유튜브 크롬(CDP {self.yt_port}) 연결 실패 — [▶ 유튜브 크롬 열기] 후 다시 확인하세요.", "WARN",
+            )
+        elif self._yt_stop_requested:
+            self._yt_log("로그인/채널 확인을 중지했습니다.")
+        else:
+            self._yt_log(f"로그인/채널 확인이 정상 종료되지 않았습니다 (코드 {rc}) — 위 로그를 확인하세요.", "WARN")
+        self._yt_stop_requested = False
 
     # ------------------------------------------------------------ 종료
 
