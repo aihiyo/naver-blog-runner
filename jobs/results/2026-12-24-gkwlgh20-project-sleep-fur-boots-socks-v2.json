@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-24-gkwlgh20-project-sleep-fur-boots-socks-v2",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-24T15:07:49",
+  "finishedAt": "2026-12-24T15:09:17",
+  "url": "",
+  "warnings": [
+    "쇼핑커넥트 링크 자동 발급 실패: 검색어 '프로젝트슬립 양털부츠양말 수면양말' 결과가 없습니다."
+  ],
+  "affiliate": {
+    "status": "failed",
+    "url": "",
+    "source": "",
+    "message": "검색어 '프로젝트슬립 양털부츠양말 수면양말' 결과가 없습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#프로젝트슬립",
+    "#양털부츠양말",
+    "#수면양말",
+    "#수족냉증양말",
+    "#겨울양말",
+    "#쇼핑커넥트"
+  ]
+}
