@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-24-gkwlgh20-project-sleep-fur-boots-socks-v1",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-24T15:02:24",
+  "finishedAt": "2026-12-24T15:03:43",
+  "url": "",
+  "warnings": [
+    "쇼핑커넥트 링크 자동 발급 실패: 링크 발급 중 오류: Error: BrowserType.connect_over_cdp: connect ECONNREFUSED 127.0.0.1:9222\nCall log:\n  - <ws preparing> retrieving websocket url from http://127.0.0.1:9222\n"
+  ],
+  "affiliate": {
+    "status": "failed",
+    "url": "",
+    "source": "",
+    "message": "링크 발급 중 오류: Error: BrowserType.connect_over_cdp: connect ECONNREFUSED 127.0.0.1:9222\nCall log:\n  - <ws preparing> retrieving websocket url from http://127.0.0.1:9222\n",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#프로젝트슬립",
+    "#양털부츠양말",
+    "#수면양말",
+    "#수족냉증양말",
+    "#겨울양말",
+    "#쇼핑커넥트"
+  ]
+}
