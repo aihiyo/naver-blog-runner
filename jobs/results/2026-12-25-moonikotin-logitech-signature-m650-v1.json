@@ -2,11 +2,27 @@
   "id": "2026-12-25-moonikotin-logitech-signature-m650-v1",
   "account": "moonikotin",
   "mode": "draft",
-  "status": "login_required",
-  "startedAt": "2026-12-25T20:27:50",
-  "finishedAt": "2026-12-25T20:27:50",
+  "status": "drafted",
+  "startedAt": "2026-12-25T20:28:19",
+  "finishedAt": "2026-12-25T20:29:47",
+  "url": "",
   "warnings": [
-    "미니 PC 크롬에서 네이버에 로그인한 뒤 다시 실행해 주세요."
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/xbKV4UQx"
   ],
-  "shot": "jobs\\results\\2026-12-25-moonikotin-logitech-signature-m650-v1-login.png"
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/xbKV4UQx",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#로지텍M650",
+    "#시그니처M650",
+    "#무소음마우스",
+    "#로지텍무선마우스",
+    "#사무용마우스",
+    "#쇼핑커넥트"
+  ]
 }
