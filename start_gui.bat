@@ -6,9 +6,17 @@ set "PYTHONIOENCODING=utf-8"
 
 rem ==========================================================
 rem   Naver Blog Runner - GUI launcher (no console window)
+rem   - Auto update with git pull (ff-only), ignored if it fails
 rem   - Runs naver_blog_gui.pyw with pythonw (no black window)
 rem   - If pythonw is missing, falls back to python
 rem ==========================================================
+
+rem --- Auto update: pull latest code on every launch (ignore errors) ---
+where git >nul 2>&1
+if not errorlevel 1 (
+  set "GIT_TERMINAL_PROMPT=0"
+  git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 pull --ff-only origin main >nul 2>&1
+)
 
 where pythonw >nul 2>&1
 if not errorlevel 1 (

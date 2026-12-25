@@ -140,7 +140,7 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 
 | 파일 | 하는 일 |
 | --- | --- |
-| `start_gui.bat` | GUI 실행 (`pythonw naver_blog_gui.pyw`, 콘솔 창 없음) |
+| `start_gui.bat` | 실행할 때마다 `git pull --ff-only origin main`으로 코드를 자동 최신화(실패해도 그대로 실행) 후 GUI 실행 (`pythonw naver_blog_gui.pyw`, 콘솔 창 없음) |
 | `naver_blog_gui.py` / `naver_blog_gui.pyw` | GUI 본체 (`gui_core.py` 가 헤드리스 로직) |
 | `바탕화면_바로가기_만들기.bat` | 더블클릭 한 번으로 바탕화면에 **네이버 블로그 러너** 바로가기(.lnk) 생성 |
 
