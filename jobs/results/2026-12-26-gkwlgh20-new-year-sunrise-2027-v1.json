@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-26-gkwlgh20-new-year-sunrise-2027-v1",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "failed",
+  "startedAt": "2026-12-26T08:17:26",
+  "finishedAt": "2026-12-26T08:17:26",
+  "warnings": [
+    "RuntimeError: 글쓰기 페이지를 열지 못했습니다. TargetClosedError: Page.goto: Target page, context or browser has been closed"
+  ],
+  "shot": ""
+}
