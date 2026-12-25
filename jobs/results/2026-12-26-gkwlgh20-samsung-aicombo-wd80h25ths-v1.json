@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-26-gkwlgh20-samsung-aicombo-wd80h25ths-v1",
+  "account": "gkwlgh20",
+  "mode": "draft",
+  "status": "failed",
+  "startedAt": "2026-12-26T08:17:33",
+  "finishedAt": "2026-12-26T08:17:33",
+  "warnings": [
+    "RuntimeError: 글쓰기 페이지를 열지 못했습니다. TargetClosedError: Page.goto: Target page, context or browser has been closed"
+  ],
+  "shot": ""
+}
