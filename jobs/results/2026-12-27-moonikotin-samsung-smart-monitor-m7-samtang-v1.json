@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-27-moonikotin-samsung-smart-monitor-m7-samtang-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-27T17:30:52",
+  "finishedAt": "2026-12-27T17:32:26",
+  "url": "",
+  "warnings": [
+    "링크가 카드로 바뀌지 않았을 수 있습니다. 화면을 확인해 주세요: https://naver.me/FRoarWex"
+  ],
+  "affiliate": {
+    "status": "ok",
+    "url": "https://naver.me/FRoarWex",
+    "source": "issued",
+    "message": "새로 발급한 링크를 넣었습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#삼성스마트모니터",
+    "#스마트모니터M7",
+    "#삼탠바이미",
+    "#M7M70F",
+    "#이동식스탠드",
+    "#쇼핑커넥트"
+  ]
+}
