@@ -1,0 +1,28 @@
+{
+  "id": "2026-12-28-moonikotin-lg-gram-pro-ai-2026-16z95u-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "status": "drafted",
+  "startedAt": "2026-12-28T13:21:45",
+  "finishedAt": "2026-12-28T13:23:18",
+  "url": "",
+  "warnings": [
+    "쇼핑커넥트 링크 자동 발급 실패: 검색어 'LG 그램 Pro AI 2026, Copilot+ PC 16Z95U-GS5WK' 결과가 없습니다."
+  ],
+  "affiliate": {
+    "status": "failed",
+    "url": "",
+    "source": "",
+    "message": "검색어 'LG 그램 Pro AI 2026, Copilot+ PC 16Z95U-GS5WK' 결과가 없습니다.",
+    "replaced": 1,
+    "account": "moonikotin"
+  },
+  "tagsToApply": [
+    "#LG그램",
+    "#그램프로AI2026",
+    "#16Z95U",
+    "#경량노트북",
+    "#LG노트북",
+    "#쇼핑커넥트"
+  ]
+}
