@@ -133,6 +133,47 @@ python runner.py --watch    :: 새 작업이 올라올 때까지 계속 대기
 - 종료 코드: `0` 성공 · `1` 조회 실패(미로그인 등) · `3` 다른 러너가 원고 쓰는 중이라 건너뜀
 - 파서·잠금 점검: `python test_brand_connect.py`(브라우저 없이 160항목 — 파서 + 러너 쓰기 잠금 존중·종료 코드·CDP 대기·push 재시도·subprocess UTF-8/cp949 방지·배치 점검)
 
+### ⑦-1 브랜드 커넥트 키워드 검색 — `search_bc.py` (GUI 🛍️ 브랜드 커넥트 탭)
+
+지정한 **키워드로 브랜드 커넥트 상품 찾기**를 검색해 상품 목록(상품명 · 스토어/판매처 · 가격/할인가 · 수수료율 · 예상 수익 · 상품 URL)을 뽑는 스크립트입니다.
+별도 배치 파일 없이 **GUI(`start_gui.bat`)의 🛍️ 브랜드 커넥트 탭**에서 한 번에 실행합니다(프로그램 하나로 통합).
+
+- `start_gui.bat` 실행 → **🛍️ 브랜드 커넥트 탭** → 키워드 입력 칸(기본값 `채칼가위, 5중날 채칼가위, 해피콜 채칼가위`)에 쉼표로 키워드를 넣고 **[🔍 키워드 검색]** 클릭.
+  - `moonikotin` 크롬(CDP 9222)이 꺼져 있으면 먼저 띄우고, 이미 로그인된 그 크롬에 붙어 `https://brandconnect.naver.com/1018265485397984/affiliate/products/search?query={키워드}` 를 키워드마다 검색합니다(키워드당 상위 15개).
+  - 실행 명령은 `python -u search_bc.py --queries "키워드1,키워드2" --limit 15 --account moonikotin --wait-cdp 60 --lock-wait 300` 이고, 출력은 기존 **실시간 로그** 창에 한 줄씩 그대로 흐릅니다.
+  - 결과는 `reports/brand_connect_search.json` 에 원자적으로 저장(tmp→replace)되고 자동으로 `git commit`·`git push` 됩니다. GUI 탭 표에는 키워드별 **순위·키워드·상품명·스토어·가격·수수료율·예상 수익**이 바로 나타납니다.
+  - 같은 탭의 **[🛍️ 브랜드 커넥트 동기화]** 버튼(과 상단 바의 같은 버튼)은 기존 `brand_connect.py`(실적·추천 상품 조회)를 그대로 실행합니다. 두 기능은 같은 `logs/.runner_write.lock` 을 존중해 러너가 글을 쓰는 중이면 끝난 뒤에 실행합니다(잠금 대기 최대 300초, 못 잡으면 종료 코드 3으로 건너뜀).
+- **결과 JSON** (`reports/brand_connect_search.json`):
+  ```json
+  {
+    "schema_version": 1, "updated_at": "2026-12-28T21:05:00+09:00", "updated_at_label": "2026-12-28 21:05",
+    "account": "moonikotin", "space_id": "1018265485397984", "limit": 15, "status": "ok", "message": "",
+    "queries": ["채칼가위", "5중날 채칼가위", "해피콜 채칼가위"],
+    "results": {
+      "채칼가위": {
+        "query": "채칼가위", "status": "ok", "count": 15,
+        "search_url": "https://brandconnect.naver.com/1018265485397984/affiliate/products/search?query=...&tab=product",
+        "error": "", "searched_at": "2026-12-28T21:05:00+09:00",
+        "items": [
+          {"rank": 1, "query": "채칼가위", "name": "...", "store": "...", "price": 12800, "original_price": 18000,
+           "commission_rate": 8.0, "commission_extra": "", "expected_revenue": 1024, "expected_revenue_estimated": true,
+           "product_url": "https://brand.naver.com/..."}
+        ]
+      }
+    }
+  }
+  ```
+- 키워드별 `status`: `ok`(수집됨) · `empty`(검색 결과 없음/카드 못 읽음) · `login_required`(네이버 로그인 풀림) · `error` · `cdp_error`(9222 크롬 미실행) · `space_not_found`. 실패·빈 결과 화면은 `logs/screenshots/search_bc_{계정}_{순번}_{시각}.png` 로 남습니다.
+- 로그인이 풀려 `login_required` 가 나오면 `moonikotin` 크롬 창에서 네이버에 다시 로그인한 뒤 **[🔍 키워드 검색]** 을 다시 누르세요. 종료 코드: `0` 하나 이상 ok · `1` 실패(미로그인 등) · `3` 다른 러너가 원고 쓰는 중이라 건너뜀.
+- CLI 로도 그대로 재사용할 수 있습니다 (`search_bc.bat` 은 따로 두지 않았습니다 — `start_gui.bat` 하나로 통일):
+  ```bat
+  python search_bc.py                                         :: 기본 키워드 3개
+  python search_bc.py --queries "채칼가위,해피콜 채칼가위" --limit 15
+  python search_bc.py --query "채칼가위" --query "파채가위" --no-git  :: 저장만
+  ```
+  옵션: `--query`(여러 번) · `--queries "a,b"` · `--limit`(기본 15) · `--account`(기본 moonikotin) · `--wait-cdp`(기본 60) · `--lock-wait`(기본 300) · `--no-lock` · `--no-git` · `--out`(기본 `reports/brand_connect_search.json`) · `--headed`
+- 점검: `python test_search_bc.py`(브라우저 없이 31항목 — 인자 파싱 · 기본 키워드 · URL 인코딩 · 카드 변환 · JSON 구조 · `--no-git` · 잠금·종료 코드 · 가짜 page 검색 흐름)
+
 ### ⑧ GUI 프로그램 — `start_gui.bat` (권장)
 
 검은 창 없이 **한 화면에서 크롬·러너·원고·로그를 모두 보고 조작**하는 Windows GUI 입니다.
@@ -165,13 +206,17 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
    - **[⬆ 유튜브 업로드 실행]** — `youtube_runner.git_pull()` → `python -u youtube_runner.py` (짤좀봐는 `--profile jjaljom`, 하씨네 장터는 `--profile hasine`) 순으로 비동기 실행, 실시간 로그가 로그 창(필터 `유튜브`)에 흐르고 결과 JSON 이 생기면 목록이 자동 갱신됩니다. 세 프로필은 서로 다른 작업만 처리하며(9226 / 9228 / 9230 작업) 프로필이 다르면 러너가 중단합니다.
    - **[■ 실행 중지]** — 실행 중인 유튜브 작업(자식 프로세스)을 terminate → 필요하면 kill 로 안전 종료.
    - 내부 탭: **대기 작업**(`jobs/pending/*.json` — 파일명·제목·기대 채널·공개 상태) · **최근 결과**(`jobs/results/*.json` — 상태·채널·제목·결과 URL·오류 요약·시각). **[↻ 새로고침]**, **[📂 폴더 열기]**.
+5-1. **🛍️ 브랜드 커넥트 탭** — 브랜드 커넥트 키워드 검색(`search_bc.py`)과 동기화(`brand_connect.py`)를 한 화면에서.
+   - 키워드 입력 칸(기본 `채칼가위, 5중날 채칼가위, 해피콜 채칼가위`, 쉼표로 여러 개) + **[🔍 키워드 검색]** + **[🛍️ 브랜드 커넥트 동기화]** + **[↻ 새로고침]**
+   - [🔍 키워드 검색] → `search_bc.py` 를 백그라운드 실행(9222 크롬 미실행 시 자동 기동) → 실시간 로그 → `reports/brand_connect_search.json` 저장·git push → 결과 표(순위·키워드·상품명·스토어·가격·수수료율·예상 수익)와 상태 줄 자동 갱신.
+   - 자세한 내용은 위 **⑦-1 브랜드 커넥트 키워드 검색** 참고.
 6. **실시간 로그** — 러너를 `python -u`(버퍼링 없음, `PYTHONUNBUFFERED=1`·`PYTHONUTF8=1`)로 실행해 한 줄씩 즉시 표시합니다.
    - `전체` / `moonikotin` / `gkwlgh20` / `유튜브` / `시스템` 필터 버튼, **자동 스크롤** 토글, **로그 지우기** 버튼.
    - `ERROR`(빨강) · `WARN`(노랑) · `시스템`(파랑) 색 구분.
 7. 창을 닫을 때 실행 중인 러너/작업(유튜브 업로드 포함)이 있으면 확인 후 모두 중지하고 종료합니다. (크롬 창은 그대로 둡니다)
 
 > `gui_core.py` 는 tkinter 없이 동작하는 핵심 로직(CDP 확인, 원고·유튜브 작업 목록 읽기, subprocess 스트림, 바로가기 스크립트)입니다.
-> 점검: `python test_gui_core.py`(51항목) · `python test_gui_smoke.py`(가짜 tkinter 스모크 21항목)
+> 점검: `python test_gui_core.py`(64항목) · `python test_gui_smoke.py`(가짜 tkinter 스모크 36항목)
 
 ---
 
@@ -279,9 +324,10 @@ Python 표준 라이브러리 `tkinter`/`ttk` 만 쓰므로 **추가 pip 설치 
 `--only 2026-12-13-moonikotin-boiler-away-mode` 처럼 한 건만 골라 돌릴 수도 있습니다.
 
 브라우저를 띄우지 않고 점검할 수 있는 부분은 `python selftest.py`로 확인합니다(123항목).
+키워드 검색은 `python test_search_bc.py`(31항목) · 파서·잠금은 `python test_brand_connect.py`(160항목)로 확인합니다.
 표 블록(칸 입력·행 추가·탈출 확인)은 브라우저 없이 흉내 낸 점검을 따로 돌립니다: `python test_table_logic.py`(13항목).
 Playwright 주기 반복·asyncio 루프 충돌 회귀 점검: `python test_playwright_lifecycle.py`(39항목).
-GUI 점검: `python test_gui_core.py`(51항목) · `python test_gui_smoke.py`(21항목).
+GUI 점검: `python test_gui_core.py`(64항목) · `python test_gui_smoke.py`(36항목).
 
 ---
 

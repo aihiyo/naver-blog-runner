@@ -287,6 +287,117 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(gui_core.brand_connect_accounts({"brand_connect_accounts": [" "]}), ["moonikotin"])
         self.assertEqual(gui_core.brand_connect_accounts({"brand_connect_accounts": ["pksrh"]}), ["pksrh"])
 
+    def test_brand_search_default_queries(self):
+        self.assertEqual(gui_core.BRAND_CONNECT_TAB_LABEL, "🛍️ 브랜드 커넥트")
+        self.assertEqual(gui_core.BRAND_SEARCH_SCRIPT, "search_bc.py")
+        self.assertEqual(gui_core.BRAND_SEARCH_REPORT_REL, "reports/brand_connect_search.json")
+        self.assertEqual(
+            gui_core.BRAND_CONNECT_DEFAULT_QUERIES,
+            ("채칼가위", "5중날 채칼가위", "해피콜 채칼가위"),
+        )
+        self.assertEqual(
+            gui_core.brand_queries_text(), "채칼가위, 5중날 채칼가위, 해피콜 채칼가위"
+        )
+        self.assertEqual(gui_core.brand_queries_text(["사과", "배"]), "사과, 배")
+        # 입력 칸 문자열 → 키워드 목록 (공백 정리 · 중복 제거 · 순서 유지 · 빈 값이면 기본값)
+        self.assertEqual(gui_core.parse_brand_queries(" 채칼가위 , 5중날  채칼가위 , 채칼가위 "), ["채칼가위", "5중날 채칼가위"])
+        self.assertEqual(gui_core.parse_brand_queries("사과\n배，귤"), ["사과", "배", "귤"])
+        self.assertEqual(gui_core.parse_brand_queries(""), list(gui_core.BRAND_CONNECT_DEFAULT_QUERIES))
+        self.assertEqual(gui_core.parse_brand_queries(" , ,"), list(gui_core.BRAND_CONNECT_DEFAULT_QUERIES))
+
+    def test_brand_search_command(self):
+        cmd = gui_core.build_brand_search_command(
+            sys.executable, Path("/tmp/repo"), ["채칼가위", "해피콜 채칼가위"],
+        )
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertEqual(cmd[1], "-u")
+        self.assertTrue(cmd[2].endswith("search_bc.py"))
+        self.assertEqual(cmd[3], "--queries")
+        self.assertEqual(cmd[4], "채칼가위,해피콜 채칼가위")
+        self.assertEqual(cmd[5:], [
+            "--limit", "15", "--wait-cdp", "60", "--lock-wait", "300",
+        ])
+        auto = gui_core.build_brand_search_command(
+            sys.executable, Path("/tmp/repo"), None, limit=5, wait_cdp=20, lock_wait=100, account="moonikotin",
+        )
+        self.assertEqual(auto[4], "채칼가위,5중날 채칼가위,해피콜 채칼가위")
+        self.assertEqual(auto[5:], [
+            "--limit", "5", "--account", "moonikotin", "--wait-cdp", "20", "--lock-wait", "100",
+        ])
+        no_wait = gui_core.build_brand_search_command(
+            sys.executable, Path("/tmp/repo"), ["사과"], limit=None, wait_cdp=0, lock_wait=None,
+        )
+        self.assertEqual(no_wait[3:], ["--queries", "사과"])
+
+    def test_brand_search_report_rows_and_summary(self):
+        self.assertEqual(gui_core.brand_search_rows(None), [])
+        self.assertIn("아직 키워드 검색 결과가 없습니다", gui_core.brand_search_summary(None))
+        report = {
+            "schema_version": 1,
+            "updated_at": "2026-12-28T21:05:00+09:00",
+            "updated_at_label": "2026-12-28 21:05",
+            "account": "moonikotin",
+            "space_id": "1018265485397984",
+            "status": "ok",
+            "message": "",
+            "queries": ["채칼가위", "해피콜 채칼가위"],
+            "results": {
+                "채칼가위": {
+                    "query": "채칼가위", "status": "ok", "count": 2, "error": "",
+                    "search_url": "https://brandconnect.naver.com/1018265485397984/affiliate/products/search?query=x",
+                    "items": [
+                        {"rank": 1, "name": "5중날 만능 채칼가위", "store": "와이에스씨티", "price": 11900,
+                         "commission_rate": 10.0, "commission_extra": "추가 3%", "expected_revenue": 1190},
+                        {"name": "이지쿠킹 채칼가위", "store": "", "price": None,
+                         "commission_rate": 8.0, "commission_extra": "", "expected_revenue": 0},
+                    ],
+                },
+                "해피콜 채칼가위": {
+                    "query": "해피콜 채칼가위", "status": "login_required", "count": 0, "items": [],
+                    "error": "로그인 필요",
+                },
+            },
+        }
+        rows = gui_core.brand_search_rows(report)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], ("1", "채칼가위", "5중날 만능 채칼가위", "와이에스씨티", "11,900원", "10% (추가 3%)", "1,190원"))
+        self.assertEqual(rows[1], ("2", "채칼가위", "이지쿠킹 채칼가위", "-", "-", "8%", "0원"))
+        summary = gui_core.brand_search_summary(report)
+        self.assertIn("최근 검색 2026-12-28 21:05", summary)
+        self.assertIn("moonikotin", summary)
+        self.assertIn("총 2개 상품", summary)
+        self.assertIn("채칼가위 2개", summary)
+        self.assertIn("해피콜 채칼가위 로그인 필요", summary)
+        # results 가 목록(list) 형식이어도 읽는다
+        listed = dict(report)
+        listed["results"] = [
+            {"query": "사과", "status": "empty", "count": 0, "items": [], "error": "검색 결과가 없습니다."},
+        ]
+        self.assertEqual(gui_core.brand_search_rows(listed), [])
+        self.assertIn("사과 0개", gui_core.brand_search_summary(listed))
+
+    def test_brand_search_report_file_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(gui_core.brand_search_signature(tmp))
+            self.assertIsNone(gui_core.load_brand_search_report(tmp))
+            path = gui_core.brand_search_report_path(tmp)
+            self.assertEqual(path, Path(tmp) / "reports" / "brand_connect_search.json")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({
+                "queries": ["채칼가위"],
+                "results": {"채칼가위": {"query": "채칼가위", "status": "ok", "count": 1, "items": [
+                    {"name": "채칼가위", "store": "A", "price": 1000, "commission_rate": 5, "expected_revenue": 50},
+                ]}},
+            }, ensure_ascii=False), encoding="utf-8")
+            sig1 = gui_core.brand_search_signature(tmp)
+            self.assertIsNotNone(sig1)
+            loaded = gui_core.load_brand_search_report(tmp)
+            self.assertEqual(len(gui_core.brand_search_rows(loaded)), 1)
+            # 깨진 JSON 이면 None
+            path.write_text("{broken", encoding="utf-8")
+            self.assertIsNone(gui_core.load_brand_search_report(tmp))
+            self.assertNotEqual(gui_core.brand_search_signature(tmp), sig1)
+
 
 class JobTests(unittest.TestCase):
     def _build_tree(self, tmp: str) -> Path:

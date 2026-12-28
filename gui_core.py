@@ -442,6 +442,175 @@ def build_brand_connect_manual_command(python_exe: str, root_dir: Path) -> list:
     )
 
 
+# ---- 🛍️ 브랜드 커넥트 키워드 검색 (search_bc.py · GUI 🛍️ 브랜드 커넥트 탭)
+
+BRAND_CONNECT_TAB_LABEL = "🛍️ 브랜드 커넥트"
+BRAND_SEARCH_SCRIPT = "search_bc.py"
+BRAND_SEARCH_REPORT_REL = "reports/brand_connect_search.json"
+BRAND_SEARCH_DEFAULT_LIMIT = 15
+BRAND_SEARCH_MANUAL_WAIT_CDP = 60
+# 키워드 입력 칸의 기본값 — 지호 님이 바로 찾던 채칼가위 상품 (쉼표로 여러 개)
+BRAND_CONNECT_DEFAULT_QUERIES = ("채칼가위", "5중날 채칼가위", "해피콜 채칼가위")
+
+
+def brand_queries_text(queries: Optional[Iterable] = None) -> str:
+    """키워드 목록(또는 기본값)을 입력 칸에 넣을 '키워드1, 키워드2' 문자열로 만든다."""
+    items = [str(q).strip() for q in (queries or BRAND_CONNECT_DEFAULT_QUERIES) if str(q).strip()]
+    return ", ".join(items or list(BRAND_CONNECT_DEFAULT_QUERIES))
+
+
+def parse_brand_queries(text) -> list:
+    """'채칼가위, 5중날 채칼가위' → ['채칼가위', '5중날 채칼가위'] (공백 정리·중복 제거·순서 유지).
+
+    비어 있으면 기본 키워드(BRAND_CONNECT_DEFAULT_QUERIES)를 돌려준다.
+    """
+    out: list = []
+    for raw in re.split(r"[,\n\r，]+", str(text or "")):
+        token = re.sub(r"\s+", " ", raw).strip()
+        if token and token not in out:
+            out.append(token)
+    return out or list(BRAND_CONNECT_DEFAULT_QUERIES)
+
+
+def build_brand_search_command(
+    python_exe: str,
+    root_dir: Path,
+    queries: Optional[Iterable] = None,
+    limit: Optional[int] = BRAND_SEARCH_DEFAULT_LIMIT,
+    wait_cdp: float = BRAND_SEARCH_MANUAL_WAIT_CDP,
+    lock_wait: Optional[float] = BRAND_CONNECT_AUTO_LOCK_WAIT,
+    account: Optional[str] = None,
+) -> list:
+    """GUI [🔍 키워드 검색] 버튼이 실행할 search_bc.py 명령."""
+    qs = [str(q).strip() for q in (queries or BRAND_CONNECT_DEFAULT_QUERIES) if str(q).strip()]
+    if not qs:
+        qs = list(BRAND_CONNECT_DEFAULT_QUERIES)
+    cmd = [str(python_exe), "-u", str(Path(root_dir) / BRAND_SEARCH_SCRIPT), "--queries", ",".join(qs)]
+    if limit is not None:
+        cmd += ["--limit", str(int(limit))]
+    if account:
+        cmd += ["--account", str(account)]
+    if wait_cdp and float(wait_cdp) > 0:
+        cmd += ["--wait-cdp", str(int(wait_cdp))]
+    if lock_wait is not None:
+        cmd += ["--lock-wait", str(int(lock_wait))]
+    return cmd
+
+
+def brand_search_report_path(root_dir) -> Path:
+    return Path(root_dir) / BRAND_SEARCH_REPORT_REL
+
+
+def brand_search_signature(root_dir):
+    """보고서 파일의 (mtime_ns, size) — 바뀌었을 때만 다시 읽는다. 없으면 None."""
+    try:
+        st = brand_search_report_path(root_dir).stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def load_brand_search_report(root_dir) -> Optional[dict]:
+    """reports/brand_connect_search.json 을 안전하게 읽는다 (없거나 깨지면 None)."""
+    try:
+        data = json.loads(brand_search_report_path(root_dir).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _brand_won(value) -> str:
+    try:
+        return f"{int(value):,}원"
+    except Exception:
+        return "-"
+
+
+def _brand_rate(item: dict) -> str:
+    rate = item.get("commission_rate")
+    if rate is None:
+        return "-"
+    try:
+        text = f"{float(rate):g}%"
+    except Exception:
+        return "-"
+    extra = str(item.get("commission_extra") or "").strip()
+    if extra:
+        text += f" ({extra})"
+    return text
+
+
+def _brand_result_entries(report: Optional[dict]) -> list:
+    """보고서의 results(키워드별 dict 또는 list)를 순서대로 정리한 결과 항목 목록."""
+    if not isinstance(report, dict):
+        return []
+    results = report.get("results")
+    if isinstance(results, dict):
+        out = []
+        for q in report.get("queries") or []:
+            r = results.get(q)
+            if isinstance(r, dict):
+                out.append(r)
+        for r in results.values():
+            if isinstance(r, dict) and r not in out:
+                out.append(r)
+        return out
+    if isinstance(results, list):
+        return [r for r in results if isinstance(r, dict)]
+    return []
+
+
+def brand_search_rows(report: Optional[dict]) -> list:
+    """검색 결과 JSON → GUI 표 행.
+
+    행 = (순위, 키워드, 상품명, 스토어, 가격, 수수료율, 예상 수익)
+    """
+    rows: list = []
+    for r in _brand_result_entries(report):
+        query = str(r.get("query") or "")
+        for idx, it in enumerate(r.get("items") or [], 1):
+            if not isinstance(it, dict):
+                continue
+            rows.append((
+                str(it.get("rank") or idx),
+                query,
+                str(it.get("name") or ""),
+                str(it.get("store") or "-"),
+                _brand_won(it.get("price")),
+                _brand_rate(it),
+                _brand_won(it.get("expected_revenue")),
+            ))
+    return rows
+
+
+def brand_search_summary(report: Optional[dict]) -> str:
+    """GUI 상태 줄에 보여 줄 한 줄 요약."""
+    if not isinstance(report, dict) or not report:
+        return "아직 키워드 검색 결과가 없습니다 — [🔍 키워드 검색]을 눌러 주세요."
+    parts = []
+    for r in _brand_result_entries(report):
+        q = str(r.get("query") or "")
+        st = r.get("status")
+        if st == "ok":
+            parts.append(f"{q} {r.get('count', len(r.get('items') or []))}개")
+        elif st == "empty":
+            parts.append(f"{q} 0개")
+        elif st == "login_required":
+            parts.append(f"{q} 로그인 필요")
+        else:
+            parts.append(f"{q} 실패")
+    label = str(report.get("updated_at_label") or report.get("updated_at") or "-")
+    head = (
+        f"최근 검색 {label} · {report.get('account') or '-'} · "
+        f"총 {len(brand_search_rows(report))}개 상품"
+    )
+    line = head + ((" · 키워드: " + " / ".join(parts)) if parts else "")
+    msg = str(report.get("message") or "").strip()
+    if msg:
+        line += f" · {msg}"
+    return line
+
+
 class ProcessManager:
     """러너 2개와 일회성 작업(git pull / 브랜드 커넥트)의 subprocess 를 관리한다.
 

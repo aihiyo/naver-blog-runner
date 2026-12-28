@@ -15,6 +15,9 @@
     크롬 CDP 9226 상태, 대기/완료/실패 건수, 최근 결과, [유튜브 크롬 열기] · [로그인/채널 확인 --check] ·
     [유튜브 업로드 실행(git pull → youtube_runner.py)] · [실행 중지] · [새로고침] · [폴더 열기],
     대기 작업(jobs/pending) · 최근 결과(jobs/results) 목록. 블로그 러너(9222·9224)와는 완전히 별개다.
+  · 🛍️ 브랜드 커넥트 탭: 키워드 입력 칸(기본 채칼가위, 5중날 채칼가위, 해피콜 채칼가위) + [🔍 키워드 검색]
+    (search_bc.py 를 백그라운드로 실행 → reports/brand_connect_search.json · git push) +
+    [🛍️ 브랜드 커넥트 동기화](brand_connect.py) + 키워드별 상품 표(상품명·스토어·가격·수수료율·예상 수익).
   · 실시간 로그: python -u (버퍼링 없음) 로 받은 러너 출력을 한 줄씩 즉시 표시,
     전체 / moonikotin / gkwlgh20 / 유튜브 / 시스템 필터, 자동 스크롤 토글, 로그 지우기
   · 창을 닫으면 실행 중인 러너 subprocess 를 확인 후 정리 (크롬은 로그인 유지 위해 그대로 둠)
@@ -151,6 +154,10 @@ class RunnerGuiApp:
         self.yt_view = None
         self.yt_tabs: dict = {}
         self.yt_trees: list = []
+        # 🛍️ 브랜드 커넥트 탭 — search_bc.py 결과(reports/brand_connect_search.json)
+        self.bc_report = None
+        self._bc_signature = None
+        self.bc_trees: list = []
         self.theme_name = "dark"
         self.colors = dict(THEMES[self.theme_name])
 
@@ -186,6 +193,7 @@ class RunnerGuiApp:
         self._update_all_cards()
         self.refresh_jobs(force=True)
         self.refresh_youtube(force=True)
+        self.refresh_brand_search(force=True)
         self._system_log("네이버 블로그 러너 GUI 시작 — [전체 시작]으로 크롬·러너를 켤 수 있습니다.")
 
         if start_workers:
@@ -350,6 +358,15 @@ class RunnerGuiApp:
             background=[("active", c["surface"])],
             foreground=[("active", c["text"])],
         )
+        style.configure(
+            "Brand.TEntry", fieldbackground=c["surface2"], foreground=c["text"],
+            bordercolor=c["border"], lightcolor=c["border"], darkcolor=c["border"], padding=(6, 4),
+        )
+        style.map(
+            "Brand.TEntry",
+            fieldbackground=[("disabled", c["btn_disabled"])],
+            foreground=[("disabled", c["muted"])],
+        )
 
     def _configure_log_tags(self) -> None:
         c = self.colors
@@ -375,6 +392,7 @@ class RunnerGuiApp:
         }
         trees = [info["tree"] for info in self.jobs_tabs.values()]
         trees.extend(self.yt_trees or [])
+        trees.extend(getattr(self, "bc_trees", None) or [])
         for tree in trees:
             for key, color in tag_colors.items():
                 tree.tag_configure(key, foreground=color)
@@ -587,6 +605,7 @@ class RunnerGuiApp:
         self.done_tree = self.jobs_tabs["done"]["tree"]
         self.failed_tree = self.jobs_tabs["failed"]["tree"]
         self._build_youtube_tab(self.notebook)
+        self._build_brand_connect_tab(self.notebook)
 
     # ------------------------------------------------------------ 🎬 유튜브 탭
 
@@ -852,6 +871,89 @@ class RunnerGuiApp:
         self.yt_results_tree = self.yt_tabs["results"]["tree"]
         notebook.add(tab, text=f"  {gui_core.YOUTUBE_TAB_LABEL}  ")
 
+    # ------------------------------------------------------------ 🛍️ 브랜드 커넥트 탭
+
+    def _build_brand_connect_tab(self, notebook) -> None:
+        """브랜드 커넥트(쇼핑 커넥트) 키워드 검색 + 결과 표.
+
+        키워드를 쉼표로 넣고 [🔍 키워드 검색] → search_bc.py 가 moonikotin 크롬(9222)에서 검색해
+        reports/brand_connect_search.json 저장 + git push. 결과는 이 탭 표에 바로 보인다.
+        기존 [🛍️ 브랜드 커넥트 동기화](brand_connect.py) 버튼도 여기와 상단 바에 그대로 있다.
+        """
+        tab = tk.Frame(notebook)
+        self._bind(tab, bg="surface")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(3, weight=1)
+        self.bc_tab = tab
+
+        # 0) 키워드 입력 + [↻ 새로고침] + [🛍️ 브랜드 커넥트 동기화] + [🔍 키워드 검색]
+        bar = tk.Frame(tab)
+        bar.grid(row=0, column=0, sticky="ew", padx=6, pady=(8, 2))
+        self._bind(bar, bg="surface")
+        bar.columnconfigure(1, weight=1)
+
+        kw_lab = tk.Label(bar, text="검색 키워드", font=self.font_small, anchor="w")
+        kw_lab.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self._bind(kw_lab, bg="surface", fg="muted")
+        self.bc_query_var = tk.StringVar(value=gui_core.brand_queries_text())
+        self.bc_query_entry = ttk.Entry(bar, textvariable=self.bc_query_var, font=self.font_body, style="Brand.TEntry")
+        self.bc_query_entry.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        self.bc_refresh_btn = ttk.Button(
+            bar, text="↻ 새로고침", command=lambda: self.refresh_brand_search(force=True), style="Filter.TButton",
+        )
+        self.bc_sync_btn = ttk.Button(
+            bar, text="🛍️ 브랜드 커넥트 동기화", command=self.do_brand_connect, style="Card.TButton",
+        )
+        self.bc_search_btn = ttk.Button(
+            bar, text="🔍 키워드 검색", command=self.do_brand_search, style="Accent.TButton",
+        )
+        self.bc_refresh_btn.grid(row=0, column=2, padx=(0, 4))
+        self.bc_sync_btn.grid(row=0, column=3, padx=(0, 4))
+        self.bc_search_btn.grid(row=0, column=4)
+
+        # 1) 안내
+        hint = tk.Label(
+            tab,
+            text=(
+                "쉼표(,)로 여러 키워드 입력 → [🔍 키워드 검색] — moonikotin 크롬(9222 · 꺼져 있으면 자동 기동)으로 "
+                "브랜드 커넥트 상품 찾기를 검색해 reports/brand_connect_search.json 저장 + GitHub push (키워드당 상위 15개)"
+            ),
+            font=self.font_small, anchor="w", justify="left",
+        )
+        hint.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 2))
+        self._bind(hint, bg="surface", fg="muted")
+
+        # 2) 최근 검색 요약
+        self.bc_status_label = tk.Label(
+            tab, text="아직 키워드 검색 결과가 없습니다 — [🔍 키워드 검색]을 눌러 주세요.",
+            font=self.font_small, anchor="w", justify="left",
+        )
+        self.bc_status_label.grid(row=2, column=0, sticky="ew", padx=6, pady=(2, 4))
+        self._bind(self.bc_status_label, bg="surface", fg="muted")
+
+        # 3) 결과 표 — 순위 · 키워드 · 상품명 · 스토어 · 가격 · 수수료율 · 예상 수익
+        columns = (
+            ("rank", "순위", 46, "center", False),
+            ("query", "키워드", 120, "center", False),
+            ("name", "상품명", 360, "w", True),
+            ("store", "스토어", 110, "center", False),
+            ("price", "가격", 90, "center", False),
+            ("rate", "수수료율", 84, "center", False),
+            ("expected", "예상 수익", 90, "center", False),
+        )
+        self.bc_tree = ttk.Treeview(
+            tab, columns=tuple(c[0] for c in columns), show="headings", selectmode="browse", height=6,
+        )
+        for col, text, width, anchor, stretch in columns:
+            self.bc_tree.heading(col, text=text, anchor=anchor)
+            self.bc_tree.column(col, width=width, minwidth=40, anchor=anchor, stretch=stretch)
+        self.bc_tree.grid(row=3, column=0, sticky="nsew", padx=(6, 0), pady=(0, 8))
+        scrollbar = ttk.Scrollbar(tab, orient="vertical", command=self.bc_tree.yview)
+        self.bc_tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.grid(row=3, column=1, sticky="ns", padx=(0, 6), pady=(0, 8))
+        self.bc_trees = [self.bc_tree]
+        notebook.add(tab, text=f"  {gui_core.BRAND_CONNECT_TAB_LABEL}  ")
+
     def _build_log(self) -> None:
         card = self._card(self.container)
         card.grid(row=3, column=0, sticky="nsew")
@@ -951,6 +1053,7 @@ class RunnerGuiApp:
         try:
             self.refresh_jobs(force=False)
             self.refresh_youtube(force=False)
+            self.refresh_brand_search(force=False)
         except Exception:
             pass
         self._jobs_after_id = self.tk_root.after(self.JOBS_POLL_MS, self._jobs_poll_tick)
@@ -1033,6 +1136,23 @@ class RunnerGuiApp:
                             self._system_log(
                                 "브랜드 커넥트 동기화가 완료되지 않았습니다(미로그인·네트워크 등 — 위 로그 확인). "
                                 "블로그 러너는 그대로 계속 동작합니다.", "WARN",
+                            )
+                    if not running and key == "brand_search":
+                        self.refresh_brand_search(force=True)
+                        if rc == 3:
+                            self._system_log(
+                                "키워드 검색을 건너뛰었습니다 — 다른 러너가 원고를 쓰는 중입니다. "
+                                "잠시 후 [🔍 키워드 검색]으로 다시 실행할 수 있습니다.", "WARN",
+                            )
+                        elif rc not in (0, None):
+                            self._system_log(
+                                "키워드 검색이 완료되지 않았습니다(미로그인·크롬 연결 등 — 위 로그와 🛍️ 브랜드 커넥트 탭을 확인하세요). "
+                                "블로그 러너는 그대로 계속 동작합니다.", "WARN",
+                            )
+                        else:
+                            rows = len(gui_core.brand_search_rows(self.bc_report))
+                            self._system_log(
+                                f"브랜드 커넥트 키워드 검색 완료 — {rows}개 상품 · reports/brand_connect_search.json"
                             )
                     if not running and key in ("yt_upload", "yt2_upload", "yt3_upload"):
                         self._on_yt_upload_finished(rc, key.split("_", 1)[0])
@@ -1175,6 +1295,10 @@ class RunnerGuiApp:
         self.top_stop_btn.configure(state=batch_state)
         self.top_git_btn.configure(state="disabled" if "git_pull" in self._oneshot_busy else "normal")
         self.top_brand_btn.configure(state="disabled" if "brand_connect" in self._oneshot_busy else "normal")
+        if getattr(self, "bc_search_btn", None) is not None:
+            self.bc_search_btn.configure(state="disabled" if "brand_search" in self._oneshot_busy else "normal")
+        if getattr(self, "bc_sync_btn", None) is not None:
+            self.bc_sync_btn.configure(state="disabled" if "brand_connect" in self._oneshot_busy else "normal")
         self._update_youtube_buttons()
 
     # ------------------------------------------------------------ 원고 목록
@@ -1359,6 +1483,64 @@ class RunnerGuiApp:
             return False
         cmd = gui_core.build_brand_connect_auto_command(self.mgr.python_exe, self.root_dir)
         return self.mgr.run_oneshot("brand_connect", cmd, label="브랜드 커넥트 자동 동기화")
+
+    # ------------------------------------------------------------ 🛍️ 브랜드 커넥트 키워드 검색
+
+    def refresh_brand_search(self, force: bool = False) -> bool:
+        """reports/brand_connect_search.json 을 다시 읽어 🛍️ 브랜드 커넥트 탭 표를 갱신한다."""
+        sig = gui_core.brand_search_signature(self.root_dir)
+        if not force and sig == self._bc_signature and self.bc_report is not None:
+            return False
+        self._bc_signature = sig
+        try:
+            report = gui_core.load_brand_search_report(self.root_dir)
+        except Exception:
+            report = None
+        self.bc_report = report
+        self._update_brand_search_ui()
+        return True
+
+    def _update_brand_search_ui(self) -> None:
+        if getattr(self, "bc_tree", None) is None:
+            return
+        report = self.bc_report
+        self._set_label(self.bc_status_label, text=gui_core.brand_search_summary(report))
+        rows = gui_core.brand_search_rows(report)
+        tree = self.bc_tree
+        children = tree.get_children()
+        if children:
+            tree.delete(*children)
+        if not rows:
+            empty = "아직 키워드 검색 결과가 없습니다 — 위 키워드를 넣고 [🔍 키워드 검색]을 누르세요."
+            tree.insert("", "end", values=("", "", empty, "", "", "", ""), tags=("empty",))
+            return
+        for row in rows:
+            tree.insert("", "end", values=row, tags=("done",))
+
+    def do_brand_search(self) -> None:
+        """[🔍 키워드 검색] — 입력한 키워드로 search_bc.py 를 백그라운드 실행한다."""
+        if self.mgr.is_oneshot_running("brand_search") or "brand_search" in self._oneshot_busy:
+            self._system_log("키워드 검색이 이미 진행 중입니다.")
+            return
+        raw = self.bc_query_var.get() if getattr(self, "bc_query_var", None) is not None else ""
+        queries = gui_core.parse_brand_queries(raw)
+        if not str(raw or "").strip():
+            self._system_log("검색 키워드가 비어 있어 기본 키워드로 검색합니다: " + ", ".join(queries), "WARN")
+        acct = gui_core.brand_connect_accounts(self.cfg)[0]
+        try:
+            ok, msg = self._launch_chrome(acct)
+            self._emit_system(msg, "INFO" if ok else "WARN")
+        except Exception as exc:
+            self._emit_system(f"{acct} 크롬 실행 오류: {type(exc).__name__}: {exc}", "WARN")
+        cmd = gui_core.build_brand_search_command(
+            self.mgr.python_exe, self.root_dir, queries,
+            limit=gui_core.BRAND_SEARCH_DEFAULT_LIMIT,
+            wait_cdp=gui_core.BRAND_SEARCH_MANUAL_WAIT_CDP,
+            lock_wait=gui_core.BRAND_CONNECT_AUTO_LOCK_WAIT,
+            account=acct,
+        )
+        self._system_log("브랜드 커넥트 키워드 검색 시작 — " + ", ".join(queries))
+        self.mgr.run_oneshot("brand_search", cmd, label="브랜드 커넥트 키워드 검색")
 
     # ------------------------------------------------------------ 🎬 유튜브 (youtube-uploader)
 

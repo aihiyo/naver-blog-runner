@@ -179,6 +179,25 @@ class FakeCheckbutton(FakeWidget):
             cmd()
 
 
+class FakeEntry(FakeWidget):
+    """ttk.Entry 대역 — textvariable(FakeVar) 로 값 읽기/쓰기."""
+
+    def __init__(self, parent=None, **kw):
+        super().__init__(parent, **kw)
+        self.var = kw.get("textvariable")
+
+    def get(self):
+        return self.var.get() if self.var is not None else ""
+
+    def delete(self, start, end=None):
+        if self.var is not None:
+            self.var.set("")
+
+    def insert(self, index, text):
+        if self.var is not None:
+            self.var.set(str(self.var.get() or "") + str(text))
+
+
 class FakeText(FakeWidget):
     def __init__(self, parent=None, **kw):
         super().__init__(parent, **kw)
@@ -278,6 +297,7 @@ def install_fake_tkinter():
     tk.Frame = FakeWidget
     tk.Label = FakeWidget
     tk.Text = FakeText
+    tk.Entry = FakeEntry
     tk.BooleanVar = FakeVar
     tk.StringVar = FakeVar
     tk.TclError = Exception
@@ -288,6 +308,7 @@ def install_fake_tkinter():
     ttk.Treeview = FakeTreeview
     ttk.Scrollbar = FakeScrollbar
     ttk.Checkbutton = FakeCheckbutton
+    ttk.Entry = FakeEntry
 
     tkfont.Font = FakeFont
     tkfont.families = lambda root=None: ["Malgun Gothic", "Consolas"]
@@ -326,6 +347,42 @@ import sys
 print("fake brand connect start", flush=False)
 print("args=" + " ".join(sys.argv[1:]), flush=False)
 print("fake brand connect done", flush=False)
+'''
+
+FAKE_SEARCH_BC_SOURCE = r'''
+import json, sys
+from pathlib import Path
+
+print("fake search_bc start", flush=False)
+print("args=" + " ".join(sys.argv[1:]), flush=False)
+args = sys.argv[1:]
+queries = ["채칼가위"]
+if "--queries" in args:
+    queries = [q.strip() for q in args[args.index("--queries") + 1].split(",") if q.strip()]
+results = {}
+for q in queries:
+    results[q] = {
+        "query": q, "status": "ok", "count": 1,
+        "search_url": "https://brandconnect.naver.com/1018265485397984/affiliate/products/search?query=x",
+        "error": "", "searched_at": "2026-12-28T21:00:00+09:00",
+        "items": [{
+            "rank": 1, "query": q, "name": "해피콜 뉴그립 채칼가위", "store": "해피콜",
+            "price": 12800, "original_price": 18000, "commission_rate": 8.0,
+            "commission_extra": "", "expected_revenue": 1024,
+            "expected_revenue_estimated": True, "product_url": "https://brand.naver.com/happycall/products/1",
+        }],
+    }
+report = {
+    "schema_version": 1, "updated_at": "2026-12-28T21:00:00+09:00", "updated_at_label": "2026-12-28 21:00",
+    "source": "naver-blog-runner/search_bc.py", "account": "moonikotin",
+    "space_id": "1018265485397984", "limit": 15, "status": "ok", "message": "",
+    "queries": queries, "results": results,
+}
+out = Path("reports") / "brand_connect_search.json"
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+print("보고서 저장: " + str(out), flush=False)
+print("fake search_bc done", flush=False)
 '''
 
 FAKE_YOUTUBE_RUNNER_SOURCE = r'''
@@ -819,9 +876,10 @@ class YoutubeTabSmokeTests(unittest.TestCase):
         self.assertTrue(app._yt_exists)
         self.assertEqual(app.yt_dir, self.yt_dir)
         self.assertEqual(app.yt_port, 9226)
-        # 네 번째 탭은 🎬 유튜브 (대기 1)
-        self.assertEqual(len(app.notebook.tabs), 4)
+        # 네 번째 탭은 🎬 유튜브 (대기 1), 다섯 번째는 🛍️ 브랜드 커넥트
+        self.assertEqual(len(app.notebook.tabs), 5)
         self.assertIn("🎬 유튜브 (1)", app.notebook.tabs[3][1])
+        self.assertIn("🛍️ 브랜드 커넥트", app.notebook.tabs[4][1])
         self.assertEqual(app.yt_path_label.options["text"], str(self.yt_dir))
         self.assertEqual(app.yt_cdp_text.options["text"], "확인 중... (CDP 9226)")
         self.assertEqual(app.yt_counts_label.options["text"], "대기 1건 · 완료 1건 · 실패 1건")
@@ -1226,6 +1284,164 @@ class YoutubeTabSmokeTests(unittest.TestCase):
         self.assertEqual(app.yt2_profile_count_label.options["text"], "대기 0건")
         self.assertEqual(app.yt_counts_label.options["text"], "대기 2건 · 완료 1건 · 실패 1건")
         self.assertIn("🎬 유튜브 (2)", app.notebook.tabs[3][1])
+
+
+class BrandConnectTabTests(unittest.TestCase):
+    """🛍️ 브랜드 커넥트 탭: 키워드 입력 · [🔍 키워드 검색] · 결과 표 · 기존 동기화 버튼 유지."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root_dir = Path(self.tmp.name)
+        (self.root_dir / "config.json").write_text(json.dumps({
+            "chrome_debug_url": "http://127.0.0.1:9222",
+            "account_ports": {"moonikotin": 9222, "gkwlgh20": 9224},
+            "account_profiles": {"moonikotin": str(self.root_dir / "p1"), "gkwlgh20": str(self.root_dir / "p2")},
+            "default_blog_id": "moonikotin",
+            "brand_connect_accounts": ["moonikotin"],
+        }), encoding="utf-8")
+        (self.root_dir / "runner.py").write_text(FAKE_RUNNER_SOURCE, encoding="utf-8")
+        (self.root_dir / "brand_connect.py").write_text(FAKE_BRAND_CONNECT_SOURCE, encoding="utf-8")
+        (self.root_dir / "search_bc.py").write_text(FAKE_SEARCH_BC_SOURCE, encoding="utf-8")
+        self.tk_root = FakeTk()
+        self.app = gui.RunnerGuiApp(tk_root=self.tk_root, root_dir=self.root_dir, start_workers=False)
+
+    def tearDown(self):
+        try:
+            self.app.mgr.shutdown(timeout=2.0)
+        except Exception:
+            pass
+        self.tmp.cleanup()
+
+    def pump(self, seconds=0.0):
+        end = time.time() + seconds
+        while True:
+            self.app._pump_events()
+            if time.time() >= end:
+                break
+            time.sleep(0.02)
+
+    def test_tab_exists_with_default_keywords_and_buttons(self):
+        app = self.app
+        self.assertEqual(len(app.notebook.tabs), 5)
+        self.assertIn("🛍️ 브랜드 커넥트", app.notebook.tabs[4][1])
+        self.assertEqual(app.bc_query_var.get(), "채칼가위, 5중날 채칼가위, 해피콜 채칼가위")
+        self.assertEqual(app.bc_search_btn.options["text"], "🔍 키워드 검색")
+        self.assertEqual(app.bc_search_btn.options["state"], "normal")
+        # 기존 브랜드 커넥트 동기화 버튼은 상단 바·탭에 그대로 있고 brand_connect.py 를 부른다
+        self.assertEqual(app.bc_sync_btn.options["command"], app.do_brand_connect)
+        self.assertIn("브랜드 커넥트 동기화", app.top_brand_btn.options["text"])
+        # 결과 파일이 없으면 안내 행만 보여준다
+        self.assertIn("아직 키워드 검색 결과가 없습니다", app.bc_status_label.options["text"])
+        self.assertEqual(len(app.bc_tree.rows()), 1)
+        self.assertEqual(app.bc_tree.row_tags()[0], ("empty",))
+
+    def test_refresh_reads_report_and_formats_rows(self):
+        app = self.app
+        report = {
+            "schema_version": 1, "updated_at_label": "2026-12-28 21:05", "account": "moonikotin",
+            "space_id": "1018265485397984", "status": "ok", "message": "",
+            "queries": ["채칼가위", "해피콜 채칼가위"],
+            "results": {
+                "채칼가위": {"query": "채칼가위", "status": "ok", "count": 2, "error": "", "items": [
+                    {"rank": 1, "name": "5중날 만능 채칼가위", "store": "와이에스씨티", "price": 11900,
+                     "commission_rate": 10.0, "commission_extra": "추가 3%", "expected_revenue": 1190},
+                    {"rank": 2, "name": "이지쿠킹 채칼가위", "store": "이지쿠킹", "price": None,
+                     "commission_rate": None, "commission_extra": "", "expected_revenue": None},
+                ]},
+                "해피콜 채칼가위": {"query": "해피콜 채칼가위", "status": "login_required", "count": 0, "error": "로그인 필요", "items": []},
+            },
+        }
+        out = self.root_dir / "reports" / "brand_connect_search.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        self.assertTrue(app.refresh_brand_search(force=True))
+        status = app.bc_status_label.options["text"]
+        self.assertIn("최근 검색 2026-12-28 21:05", status)
+        self.assertIn("총 2개 상품", status)
+        self.assertIn("채칼가위 2개", status)
+        self.assertIn("해피콜 채칼가위 로그인 필요", status)
+        rows = app.bc_tree.rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], ("1", "채칼가위", "5중날 만능 채칼가위", "와이에스씨티", "11,900원", "10% (추가 3%)", "1,190원"))
+        self.assertEqual(rows[1], ("2", "채칼가위", "이지쿠킹 채칼가위", "이지쿠킹", "-", "-", "-"))
+        self.assertEqual(app.bc_tree.row_tags()[0], ("done",))
+        # 같은 파일이면 force 없이는 다시 읽지 않는다
+        self.assertFalse(app.refresh_brand_search(force=False))
+
+    def test_keyword_search_runs_search_bc_in_background_and_updates_table(self):
+        app = self.app
+        launched = []
+
+        def fake_launch(account):
+            launched.append(account)
+            return True, f"{account} 크롬 실행 중... (CDP {app.ports[account]})"
+
+        app._launch_chrome = fake_launch
+        app.do_brand_search()
+        self.assertEqual(launched, ["moonikotin"])
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     "fake search_bc done" in app.log_text.content
+                     and app.bc_search_btn.options["state"] == "normal")[1],
+            timeout=10.0,
+        ), app.log_text.content)
+        content = app.log_text.content
+        self.assertIn("브랜드 커넥트 키워드 검색 시작 — 채칼가위, 5중날 채칼가위, 해피콜 채칼가위", content)
+        self.assertIn("args=--queries 채칼가위,5중날 채칼가위,해피콜 채칼가위", content)
+        self.assertIn("--limit 15", content)
+        self.assertIn("--account moonikotin", content)
+        self.assertIn("--wait-cdp 60", content)
+        self.assertIn("--lock-wait 300", content)
+        self.assertIn("브랜드 커넥트 키워드 검색 완료 — 3개 상품", content)
+        # 결과 JSON 을 바로 읽어 표를 채운다
+        rows = app.bc_tree.rows()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0][1:6], ("채칼가위", "해피콜 뉴그립 채칼가위", "해피콜", "12,800원", "8%"))
+        self.assertEqual(rows[0][6], "1,024원")
+        self.assertIn("채칼가위 1개", app.bc_status_label.options["text"])
+        self.assertIn("총 3개 상품", app.bc_status_label.options["text"])
+
+    def test_custom_keywords_and_empty_fallback(self):
+        app = self.app
+        app._launch_chrome = lambda account: (True, "크롬 실행")
+        app.bc_query_var.set("사과, 배 , 사과")
+        app.do_brand_search()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(),
+                     "fake search_bc done" in app.log_text.content
+                     and len(app.bc_tree.rows()) == 2
+                     and app.bc_search_btn.options["state"] == "normal")[1],
+            timeout=10.0,
+        ), (app.log_text.content, app.bc_tree.rows()))
+        self.assertIn("args=--queries 사과,배 ", app.log_text.content + " ")
+        self.assertEqual(len(app.bc_tree.rows()), 2)
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), app.bc_search_btn.options["state"] == "normal")[1], timeout=8.0,
+        ))
+        # 비우고 누르면 기본 키워드로 검색하고 경고 로그를 남긴다
+        app.bc_query_var.set("   ")
+        app.do_brand_search()
+        self.assertTrue(wait_until(
+            lambda: (self.pump(), app.log_text.content.count("fake search_bc done") >= 2)[1], timeout=10.0,
+        ), app.log_text.content)
+        self.assertIn("검색 키워드가 비어 있어 기본 키워드로 검색합니다", app.log_text.content)
+
+    def test_brand_search_busy_and_exit_codes(self):
+        app = self.app
+        app._emit("oneshot", key="brand_search", running=True, rc=None)
+        self.pump()
+        self.assertEqual(app.bc_search_btn.options["state"], "disabled")
+        # 이미 진행 중이면 다시 시작하지 않고 안내만 남긴다
+        app.do_brand_search()
+        self.assertIn("키워드 검색이 이미 진행 중입니다", app.log_text.content)
+        app._emit("oneshot", key="brand_search", running=False, rc=3)
+        self.pump()
+        self.assertEqual(app.bc_search_btn.options["state"], "normal")
+        self.assertIn("키워드 검색을 건너뛰었습니다", app.log_text.content)
+        app._emit("oneshot", key="brand_search", running=False, rc=1)
+        self.pump()
+        self.assertIn("키워드 검색이 완료되지 않았습니다", app.log_text.content)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
