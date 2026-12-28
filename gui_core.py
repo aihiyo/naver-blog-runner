@@ -48,9 +48,12 @@ YOUTUBE_DEFAULT_DIRNAME = "youtube-uploader"
 YOUTUBE_DEFAULT_PORT = 9226
 YOUTUBE_ALT_PROFILE_KEY = "jjaljom"
 YOUTUBE_ALT_PORT = 9228
+YOUTUBE_HASINE_PROFILE_KEY = "hasine"
+YOUTUBE_HASINE_PORT = 9230
 YOUTUBE_DEFAULT_STUDIO_URL = "https://studio.youtube.com"
 YOUTUBE_DEFAULT_PROFILE = r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_profile"
 YOUTUBE_ALT_PROFILE = r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_jjaljom_profile"
+YOUTUBE_HASINE_PROFILE = r"%LOCALAPPDATA%\YouTubeUploader\chrome_youtube_hasine_profile"
 # 채널 프로필 기본값 — youtube-uploader/config.json 의 channels(map)가 있으면 그 값을 우선한다.
 YOUTUBE_PROFILE_DEFAULTS = (
     {
@@ -68,6 +71,14 @@ YOUTUBE_PROFILE_DEFAULTS = (
         "start_chrome_bat": "start_chrome_jjaljom.bat",
         "account_email_hint": "gkwlgh2024@gmail.com",
         "expected_channel": ["짤좀봐"], "expected_account": "gkwlgh2024",
+    },
+    {
+        "key": YOUTUBE_HASINE_PROFILE_KEY, "label": "하씨네 장터", "port": YOUTUBE_HASINE_PORT,
+        "debug_url": f"http://127.0.0.1:{YOUTUBE_HASINE_PORT}",
+        "chrome_profile_dir": YOUTUBE_HASINE_PROFILE,
+        "start_chrome_bat": "start_chrome_hasine.bat",
+        "account_email_hint": "gkwlgh0513@gmail.com",
+        "expected_channel": ["하씨네"], "expected_account": "gkwlgh0513",
     },
 )
 GUI_CONFIG_NAME = "gui_config.json"
@@ -1252,10 +1263,11 @@ def youtube_profile_dir(cfg: Optional[Mapping] = None, env: Optional[Mapping[str
 
 
 def youtube_profiles(yt_dir=None, cfg: Optional[Mapping] = None, env: Optional[Mapping[str, str]] = None) -> list:
-    """🎬 유튜브 탭에 나란히 보여줄 채널 프로필 목록 (기본 maum → jjaljom 순).
+    """🎬 유튜브 탭에 나란히 보여줄 채널 프로필 목록 (기본 maum → jjaljom → hasine 순).
 
     youtube-uploader/config.json 의 channels 가 있으면 그 값을 쓰고, 없거나 옛 형식이면
-    내장 기본값(9226 chrome_youtube_profile / 9228 chrome_youtube_jjaljom_profile)으로 채운다.
+    내장 기본값(9226 chrome_youtube_profile / 9228 chrome_youtube_jjaljom_profile /
+    9230 chrome_youtube_hasine_profile)으로 채운다.
     """
     ycfg = dict(cfg) if isinstance(cfg, Mapping) else read_youtube_config(yt_dir)
     raw_channels = ycfg.get("channels") if isinstance(ycfg.get("channels"), Mapping) else {}
@@ -1367,6 +1379,14 @@ def youtube_alt_profile(profiles) -> Optional[dict]:
             return dict(p)
     for p in profs:
         if isinstance(p, Mapping) and not p.get("is_default"):
+            return dict(p)
+    return None
+
+
+def youtube_hasine_profile(profiles) -> Optional[dict]:
+    """하씨네 장터(hasine) 프로필 — 없으면 None."""
+    for p in profiles or []:
+        if isinstance(p, Mapping) and p.get("key") == YOUTUBE_HASINE_PROFILE_KEY:
             return dict(p)
     return None
 

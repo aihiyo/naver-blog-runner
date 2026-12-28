@@ -128,21 +128,26 @@ class RunnerGuiApp:
         # 유튜브 업로더(youtube-uploader) — 블로그 러너와 별개 폴더·크롬
         #   - 기본 프로필 maum : CDP 9226 · 마음대로원하는대로 (futurelinkha@gmail.com)
         #   - 짤좀봐 프로필 jjaljom: CDP 9228 · 짤좀봐 (gkwlgh2024@gmail.com)
+        #   - 하씨네 장터 프로필 hasine: CDP 9230 · 하씨네 장터 (gkwlgh0513@gmail.com)
         self.gui_cfg = gui_core.load_gui_config(self.root_dir)
         self.yt_dir, self.yt_source = gui_core.detect_youtube_dir(self.root_dir, self.gui_cfg)
         self.yt_cfg = gui_core.read_youtube_config(self.yt_dir)
         self.yt_profiles: list = []
         self.yt_default_profile = None
         self.yt_jjal_profile = None
+        self.yt_hasine_profile = None
         self.yt_port = gui_core.youtube_port(self.yt_dir, self.yt_cfg)
         self.yt2_port = gui_core.YOUTUBE_ALT_PORT
+        self.yt3_port = gui_core.YOUTUBE_HASINE_PORT
         self._reload_yt_profiles()
         self._yt_exists = gui_core.is_youtube_dir(self.yt_dir)
         self._yt_cdp = None
         self._yt2_cdp = None
+        self._yt3_cdp = None
         self._yt_signature = None
         self._yt_stop_requested = False
         self._yt2_stop_requested = False
+        self._yt3_stop_requested = False
         self.yt_view = None
         self.yt_tabs: dict = {}
         self.yt_trees: list = []
@@ -586,7 +591,7 @@ class RunnerGuiApp:
     # ------------------------------------------------------------ 🎬 유튜브 탭
 
     def _build_youtube_tab(self, notebook) -> None:
-        """youtube-uploader 제어·모니터링 탭 — 9226(마음대로원하는대로) · 9228(짤좀봐) 두 프로필 나란히.
+        """youtube-uploader 제어·모니터링 탭 — 9226(마음대로원하는대로) · 9228(짤좀봐) · 9230(하씨네 장터) 세 프로필 나란히.
         폴더가 없어도 절대 죽지 않고 안내만 보여준다."""
         tab = tk.Frame(notebook)
         self._bind(tab, bg="surface")
@@ -614,17 +619,19 @@ class RunnerGuiApp:
         folder_lab.pack(side="left")
         self.yt_path_label.pack(side="left", padx=(8, 8))
 
-        # 1) 채널 프로필 두 개 나란히: 9226(마음대로원하는대로) · 9228(짤좀봐)
+        # 1) 채널 프로필 세 개 나란히: 9226(마음대로원하는대로) · 9228(짤좀봐) · 9230(하씨네 장터)
         prof_bar = tk.Frame(tab)
         prof_bar.grid(row=1, column=0, sticky="ew", padx=6, pady=(2, 2))
         self._bind(prof_bar, bg="surface")
         self.yt_profiles_bar = prof_bar
         prof_bar.columnconfigure(0, weight=1)
         prof_bar.columnconfigure(1, weight=1)
+        prof_bar.columnconfigure(2, weight=1)
 
-        def add_profile_block(col: int, prof: dict, primary: bool) -> dict:
+        def add_profile_block(col: int, prof: dict, slot: str) -> dict:
             box = tk.Frame(prof_bar)
-            box.grid(row=0, column=col, sticky="nsew", padx=(0, 4) if col == 0 else (4, 0))
+            pad = ((0, 4), (4, 4), (4, 0))[col] if 0 <= col <= 2 else (4, 4)
+            box.grid(row=0, column=col, sticky="nsew", padx=pad)
             self._bind(box, bg="surface")
             box.columnconfigure(0, weight=1)
             title_row = tk.Frame(box)
@@ -657,7 +664,7 @@ class RunnerGuiApp:
             act = tk.Frame(box)
             act.grid(row=2, column=0, sticky="w", padx=8, pady=(2, 6))
             self._bind(act, bg="surface")
-            if primary:
+            if slot == "yt":
                 chrome_btn = ttk.Button(
                     act, text=f"▶ 유튜브 크롬 열기 ({prof['port']})", command=self.do_yt_open_chrome,
                     style="Accent.TButton",
@@ -671,7 +678,7 @@ class RunnerGuiApp:
                 stop_btn = ttk.Button(
                     act, text="■ 실행 중지", command=self.do_yt_stop, style="Danger.TButton",
                 )
-            else:
+            elif slot == "yt2":
                 chrome_btn = ttk.Button(
                     act, text=f"▶ 짤좀봐 크롬 열기 ({prof['port']})", command=self.do_yt2_open_chrome,
                     style="Accent.TButton",
@@ -684,6 +691,20 @@ class RunnerGuiApp:
                 )
                 stop_btn = ttk.Button(
                     act, text="■ 중지", command=self.do_yt2_stop, style="Danger.TButton",
+                )
+            else:
+                chrome_btn = ttk.Button(
+                    act, text=f"▶ 하씨네 장터 크롬 열기 ({prof['port']})", command=self.do_yt3_open_chrome,
+                    style="Accent.TButton",
+                )
+                check_btn = ttk.Button(
+                    act, text="🔍 로그인/채널 확인", command=self.do_yt3_check, style="Card.TButton",
+                )
+                upload_btn = ttk.Button(
+                    act, text="⬆ 하씨네 장터 업로드 실행", command=self.do_yt3_upload, style="Card.TButton",
+                )
+                stop_btn = ttk.Button(
+                    act, text="■ 중지", command=self.do_yt3_stop, style="Danger.TButton",
                 )
             for btn in (chrome_btn, check_btn, upload_btn, stop_btn):
                 btn.pack(side="left", padx=(0, 4))
@@ -698,7 +719,11 @@ class RunnerGuiApp:
             "key": gui_core.YOUTUBE_ALT_PROFILE_KEY, "label": "짤좀봐",
             "port": self.yt2_port, "is_default": False, "account_hint": "gkwlgh2024@gmail.com",
         }
-        p = add_profile_block(0, default_prof, True)
+        hasine_prof = self.yt_hasine_profile or {
+            "key": gui_core.YOUTUBE_HASINE_PROFILE_KEY, "label": "하씨네 장터",
+            "port": self.yt3_port, "is_default": False, "account_hint": "gkwlgh0513@gmail.com",
+        }
+        p = add_profile_block(0, default_prof, "yt")
         self.yt_cdp_dot = p["dot"]
         self.yt_cdp_text = p["cdp"]
         self.yt_profile_count_label = p["count"]
@@ -707,7 +732,7 @@ class RunnerGuiApp:
         self.yt_upload_btn = p["upload"]
         self.yt_stop_btn = p["stop"]
 
-        a = add_profile_block(1, alt_prof, False)
+        a = add_profile_block(1, alt_prof, "yt2")
         self.yt2_cdp_dot = a["dot"]
         self.yt2_cdp_text = a["cdp"]
         self.yt2_profile_count_label = a["count"]
@@ -715,6 +740,15 @@ class RunnerGuiApp:
         self.yt2_check_btn = a["check"]
         self.yt2_upload_btn = a["upload"]
         self.yt2_stop_btn = a["stop"]
+
+        h = add_profile_block(2, hasine_prof, "yt3")
+        self.yt3_cdp_dot = h["dot"]
+        self.yt3_cdp_text = h["cdp"]
+        self.yt3_profile_count_label = h["count"]
+        self.yt3_chrome_btn = h["chrome"]
+        self.yt3_check_btn = h["check"]
+        self.yt3_upload_btn = h["upload"]
+        self.yt3_stop_btn = h["stop"]
 
         # 2) 전체 건수 + 새로고침
         status_bar = tk.Frame(tab)
@@ -730,7 +764,7 @@ class RunnerGuiApp:
         )
         self.yt_refresh_btn.pack(side="right")
 
-        # 3) 최근 결과 / 안내 문구 (전체 + 짤좀봐)
+        # 3) 최근 결과 / 안내 문구 (전체 + 짤좀봐 + 하씨네 장터)
         info_bar = tk.Frame(tab)
         info_bar.grid(row=3, column=0, sticky="ew", padx=6, pady=(2, 4))
         self._bind(info_bar, bg="surface")
@@ -744,6 +778,11 @@ class RunnerGuiApp:
         )
         self.yt2_info_label.pack(side="top", anchor="w")
         self._bind(self.yt2_info_label, bg="surface", fg="muted")
+        self.yt3_info_label = tk.Label(
+            info_bar, text="하씨네 장터 최근 결과: —", font=self.font_small, anchor="w", justify="left",
+        )
+        self.yt3_info_label.pack(side="top", anchor="w")
+        self._bind(self.yt3_info_label, bg="surface", fg="muted")
 
         # 4) 대기 작업 · 최근 결과 (내부 탭)
         self.yt_notebook = ttk.Notebook(tab)
@@ -897,6 +936,8 @@ class RunnerGuiApp:
                 self._emit("yt_cdp", up=gui_core.check_cdp(self.yt_port))
                 if self.yt_jjal_profile:
                     self._emit("yt2_cdp", up=gui_core.check_cdp(self.yt2_port))
+                if self.yt_hasine_profile:
+                    self._emit("yt3_cdp", up=gui_core.check_cdp(self.yt3_port))
             if self._workers_stop.wait(self.CDP_POLL_SECONDS):
                 return
 
@@ -955,6 +996,10 @@ class RunnerGuiApp:
                     up = payload.get("up")
                     self._yt2_cdp = None if up is None else bool(up)
                     self._update_youtube_ui()
+                elif kind == "yt3_cdp":
+                    up = payload.get("up")
+                    self._yt3_cdp = None if up is None else bool(up)
+                    self._update_youtube_ui()
                 elif kind == "oneshot":
                     key = payload.get("key")
                     running = bool(payload.get("running"))
@@ -963,8 +1008,8 @@ class RunnerGuiApp:
                         self._oneshot_busy.add(key)
                     else:
                         self._oneshot_busy.discard(key)
-                        if key in ("yt_pull", "yt2_pull"):
-                            slot = "yt2" if key == "yt2_pull" else "yt"
+                        if key in ("yt_pull", "yt2_pull", "yt3_pull"):
+                            slot = key.split("_", 1)[0]
                             # git pull 이 끝나면(성공 여부와 무관하게) youtube_runner.py 업로드를 이어서 시작한다.
                             if rc not in (0, None):
                                 self._system_log(
@@ -989,10 +1034,10 @@ class RunnerGuiApp:
                                 "브랜드 커넥트 동기화가 완료되지 않았습니다(미로그인·네트워크 등 — 위 로그 확인). "
                                 "블로그 러너는 그대로 계속 동작합니다.", "WARN",
                             )
-                    if not running and key in ("yt_upload", "yt2_upload"):
-                        self._on_yt_upload_finished(rc, "yt2" if key == "yt2_upload" else "yt")
-                    if not running and key in ("yt_check", "yt2_check"):
-                        self._on_yt_check_finished(rc, "yt2" if key == "yt2_check" else "yt")
+                    if not running and key in ("yt_upload", "yt2_upload", "yt3_upload"):
+                        self._on_yt_upload_finished(rc, key.split("_", 1)[0])
+                    if not running and key in ("yt_check", "yt2_check", "yt3_check"):
+                        self._on_yt_check_finished(rc, key.split("_", 1)[0])
                 elif kind == "batch":
                     self._batch_busy = False
                     self._update_top_buttons()
@@ -1317,12 +1362,20 @@ class RunnerGuiApp:
 
     # ------------------------------------------------------------ 🎬 유튜브 (youtube-uploader)
 
+    def _yt_slots(self) -> tuple:
+        return ("yt", "yt2", "yt3")
+
     def _yt_log(self, message: str, level: str = "SYS", slot: str = "yt") -> None:
-        prefix = "[유튜브·짤좀봐]" if slot == "yt2" else "[유튜브]"
+        if slot == "yt2":
+            prefix = "[유튜브·짤좀봐]"
+        elif slot == "yt3":
+            prefix = "[유튜브·하씨네 장터]"
+        else:
+            prefix = "[유튜브]"
         self._system_log(f"{prefix} {message}", level)
 
     def _reload_yt_profiles(self) -> None:
-        """config.json(channels)을 다시 읽어 두 프로필(maum 9226 · jjaljom 9228)을 갱신한다."""
+        """config.json(channels)을 다시 읽어 세 프로필(maum 9226 · jjaljom 9228 · hasine 9230)을 갱신한다."""
         try:
             self.yt_cfg = gui_core.read_youtube_config(self.yt_dir)
             profiles = gui_core.youtube_profiles(self.yt_dir, self.yt_cfg)
@@ -1331,8 +1384,10 @@ class RunnerGuiApp:
         self.yt_profiles = profiles
         self.yt_default_profile = gui_core.youtube_default_profile(profiles)
         self.yt_jjal_profile = gui_core.youtube_alt_profile(profiles)
+        self.yt_hasine_profile = gui_core.youtube_hasine_profile(profiles)
         self.yt_port = int((self.yt_default_profile or {}).get("port") or gui_core.youtube_port(self.yt_dir, self.yt_cfg))
         self.yt2_port = int((self.yt_jjal_profile or {}).get("port") or gui_core.YOUTUBE_ALT_PORT)
+        self.yt3_port = int((self.yt_hasine_profile or {}).get("port") or gui_core.YOUTUBE_HASINE_PORT)
 
     def _yt_slot_info(self, slot: str = "yt") -> dict:
         if slot == "yt2":
@@ -1342,6 +1397,14 @@ class RunnerGuiApp:
                 "label": (prof or {}).get("label") or "짤좀봐",
                 "port": self.yt2_port,
                 "pull": "yt2_pull", "upload": "yt2_upload", "check": "yt2_check", "cdp": "yt2_cdp",
+            }
+        if slot == "yt3":
+            prof = self.yt_hasine_profile
+            return {
+                "slot": "yt3", "profile": prof,
+                "label": (prof or {}).get("label") or "하씨네 장터",
+                "port": self.yt3_port,
+                "pull": "yt3_pull", "upload": "yt3_upload", "check": "yt3_check", "cdp": "yt3_cdp",
             }
         prof = self.yt_default_profile
         return {
@@ -1357,6 +1420,11 @@ class RunnerGuiApp:
                 return None
             return {"chrome": self.yt2_chrome_btn, "check": self.yt2_check_btn,
                     "upload": self.yt2_upload_btn, "stop": self.yt2_stop_btn}
+        if slot == "yt3":
+            if not getattr(self, "yt3_upload_btn", None):
+                return None
+            return {"chrome": self.yt3_chrome_btn, "check": self.yt3_check_btn,
+                    "upload": self.yt3_upload_btn, "stop": self.yt3_stop_btn}
         if not getattr(self, "yt_upload_btn", None):
             return None
         return {"chrome": self.yt_chrome_btn, "check": self.yt_check_btn,
@@ -1374,11 +1442,17 @@ class RunnerGuiApp:
         return any(self._yt_busy_flags(slot).values())
 
     def _yt_stop_requested_for(self, slot: str = "yt") -> bool:
-        return bool(self._yt2_stop_requested if slot == "yt2" else self._yt_stop_requested)
+        if slot == "yt2":
+            return bool(self._yt2_stop_requested)
+        if slot == "yt3":
+            return bool(self._yt3_stop_requested)
+        return bool(self._yt_stop_requested)
 
     def _set_yt_stop(self, slot: str, value: bool) -> None:
         if slot == "yt2":
             self._yt2_stop_requested = bool(value)
+        elif slot == "yt3":
+            self._yt3_stop_requested = bool(value)
         else:
             self._yt_stop_requested = bool(value)
 
@@ -1390,9 +1464,9 @@ class RunnerGuiApp:
         self.yt_open_btn.configure(state="normal" if exists else "disabled")
         if getattr(self, "yt_refresh_btn", None):
             self.yt_refresh_btn.configure(state="normal" if exists else "disabled")
-        flags = {slot: self._yt_busy_flags(slot) for slot in ("yt", "yt2")}
-        any_uploading = any(flags[slot]["pull"] or flags[slot]["upload"] for slot in ("yt", "yt2"))
-        for slot in ("yt", "yt2"):
+        flags = {slot: self._yt_busy_flags(slot) for slot in self._yt_slots()}
+        any_uploading = any(flags[slot]["pull"] or flags[slot]["upload"] for slot in self._yt_slots())
+        for slot in self._yt_slots():
             w = self._yt_widgets(slot)
             if w is None:
                 continue
@@ -1430,8 +1504,11 @@ class RunnerGuiApp:
         self.yt_chrome_btn.configure(text=f"▶ 유튜브 크롬 열기 ({self.yt_port})")
         if getattr(self, "yt2_chrome_btn", None) and self.yt_jjal_profile:
             self.yt2_chrome_btn.configure(text=f"▶ 짤좀봐 크롬 열기 ({self.yt2_port})")
+        if getattr(self, "yt3_chrome_btn", None) and self.yt_hasine_profile:
+            self.yt3_chrome_btn.configure(text=f"▶ 하씨네 장터 크롬 열기 ({self.yt3_port})")
         pkey = (self.yt_default_profile or {}).get("key") or "maum"
         akey = (self.yt_jjal_profile or {}).get("key") or "jjaljom"
+        hkey = (self.yt_hasine_profile or {}).get("key") or "hasine"
 
         view = self.yt_view
         if not exists:
@@ -1451,6 +1528,11 @@ class RunnerGuiApp:
                 self._set_label(self.yt2_cdp_text, text=f"폴더 없음 (CDP {self.yt2_port})", fg=c["muted"])
                 self._set_label(self.yt2_profile_count_label, text="대기 0건", fg=c["muted"])
                 self._set_label(self.yt2_info_label, text="짤좀봐 최근 결과: —", fg=c["muted"])
+            if getattr(self, "yt3_cdp_text", None):
+                self._set_label(self.yt3_cdp_dot, fg=c["muted_dot"])
+                self._set_label(self.yt3_cdp_text, text=f"폴더 없음 (CDP {self.yt3_port})", fg=c["muted"])
+                self._set_label(self.yt3_profile_count_label, text="대기 0건", fg=c["muted"])
+                self._set_label(self.yt3_info_label, text="하씨네 장터 최근 결과: —", fg=c["muted"])
         else:
             cdp = self._yt_cdp
             if cdp is True:
@@ -1503,6 +1585,32 @@ class RunnerGuiApp:
                         fg=c["muted"],
                     )
 
+            # 하씨네 장터(9230) 프로필: CDP 상태 + 이 프로필의 최근 결과
+            if getattr(self, "yt3_cdp_text", None):
+                cdp3 = self._yt3_cdp
+                if cdp3 is True:
+                    self._set_label(self.yt3_cdp_dot, fg=c["success"])
+                    self._set_label(self.yt3_cdp_text, text=f"실행 중 (CDP {self.yt3_port})", fg=c["text"])
+                elif cdp3 is False:
+                    self._set_label(self.yt3_cdp_dot, fg=c["muted_dot"])
+                    self._set_label(self.yt3_cdp_text, text=f"미실행 (CDP {self.yt3_port})", fg=c["muted"])
+                else:
+                    self._set_label(self.yt3_cdp_dot, fg=c["warn"])
+                    self._set_label(self.yt3_cdp_text, text=f"확인 중... (CDP {self.yt3_port})", fg=c["muted"])
+                h_latest = next((r for r in (view.results if view else []) if r.profile == hkey), None)
+                if h_latest:
+                    self._set_label(
+                        self.yt3_info_label, text=self._yt_result_text(h_latest, prefix="하씨네 장터 최근 결과"),
+                        fg=c[self._yt_result_color(h_latest.status)],
+                    )
+                else:
+                    hint3 = (self.yt_hasine_profile or {}).get("account_hint") or ""
+                    self._set_label(
+                        self.yt3_info_label,
+                        text="하씨네 장터 최근 결과: 없음" + (f" · {hint3}" if hint3 else ""),
+                        fg=c["muted"],
+                    )
+
         pending_entries = list(view.pending) if (exists and view) else []
         result_entries = list(view.results) if (exists and view) else []
         if getattr(self, "yt_profile_count_label", None):
@@ -1511,6 +1619,9 @@ class RunnerGuiApp:
         if getattr(self, "yt2_profile_count_label", None):
             a_pend = sum(1 for e in pending_entries if (e.profile or pkey) == akey)
             self._set_label(self.yt2_profile_count_label, text=f"대기 {a_pend}건", fg=c["muted"])
+        if getattr(self, "yt3_profile_count_label", None):
+            h_pend = sum(1 for e in pending_entries if (e.profile or pkey) == hkey)
+            self._set_label(self.yt3_profile_count_label, text=f"대기 {h_pend}건", fg=c["muted"])
         missing_msg = "youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요."
 
         p_info = self.yt_tabs.get("pending")
@@ -1564,6 +1675,7 @@ class RunnerGuiApp:
             self._yt_exists = exists_now
             self._yt_cdp = None
             self._yt2_cdp = None
+            self._yt3_cdp = None
             self._yt_signature = None
             force = True
         if self._yt_exists:
@@ -1584,12 +1696,16 @@ class RunnerGuiApp:
     # ---- 프로필별 [크롬 열기] / [로그인·채널 확인] / [업로드 실행] / [중지]
     #      slot "yt"  = 기본 프로필 9226 (마음대로원하는대로)
     #      slot "yt2" = 짤좀봐 프로필 9228
+    #      slot "yt3" = 하씨네 장터 프로필 9230
 
     def do_yt_open_chrome(self) -> None:
         self._do_yt_open_chrome("yt")
 
     def do_yt2_open_chrome(self) -> None:
         self._do_yt_open_chrome("yt2")
+
+    def do_yt3_open_chrome(self) -> None:
+        self._do_yt_open_chrome("yt3")
 
     def _do_yt_open_chrome(self, slot: str = "yt") -> None:
         if not self._yt_exists:
@@ -1634,6 +1750,9 @@ class RunnerGuiApp:
     def do_yt2_check(self) -> None:
         self._do_yt_check("yt2")
 
+    def do_yt3_check(self) -> None:
+        self._do_yt_check("yt3")
+
     def _do_yt_check(self, slot: str = "yt") -> None:
         if not self._yt_exists:
             self._yt_log("youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요.", "WARN", slot)
@@ -1653,7 +1772,7 @@ class RunnerGuiApp:
         except Exception as exc:
             self._yt_log(f"유튜브 크롬 확인 오류: {type(exc).__name__}: {exc}", "WARN", slot)
         cmd = gui_core.build_youtube_check_command(self.mgr.python_exe, self.yt_dir, profile=info["profile"])
-        label = "유튜브 로그인/채널 확인" if slot != "yt2" else f"유튜브 로그인/채널 확인 ({info['label']})"
+        label = "유튜브 로그인/채널 확인" if slot == "yt" else f"유튜브 로그인/채널 확인 ({info['label']})"
         self.mgr.run_oneshot(
             info["check"], cmd, label=label, source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
         )
@@ -1664,6 +1783,9 @@ class RunnerGuiApp:
     def do_yt2_upload(self) -> None:
         self._do_yt_upload("yt2")
 
+    def do_yt3_upload(self) -> None:
+        self._do_yt_upload("yt3")
+
     def _do_yt_upload(self, slot: str = "yt") -> None:
         if not self._yt_exists:
             self._yt_log("youtube-uploader 폴더가 없습니다 — [폴더 선택]으로 지정하세요.", "WARN", slot)
@@ -1671,15 +1793,17 @@ class RunnerGuiApp:
         if self._yt_any_busy(slot):
             self._yt_log("유튜브 작업이 이미 진행 중입니다.", "WARN", slot)
             return
-        other = "yt2" if slot == "yt" else "yt"
-        of = self._yt_busy_flags(other)
-        if of["pull"] or of["upload"]:
-            self._yt_log("다른 유튜브 프로필 업로드가 진행 중입니다 — 끝난 뒤 실행하세요.", "WARN", slot)
-            return
+        for other in self._yt_slots():
+            if other == slot:
+                continue
+            of = self._yt_busy_flags(other)
+            if of["pull"] or of["upload"]:
+                self._yt_log("다른 유튜브 프로필 업로드가 진행 중입니다 — 끝난 뒤 실행하세요.", "WARN", slot)
+                return
         self._set_yt_stop(slot, False)
         info = self._yt_slot_info(slot)
         cmd = gui_core.build_youtube_git_pull_command(self.mgr.python_exe)
-        label = "유튜브 git pull" if slot != "yt2" else f"유튜브 git pull ({info['label']})"
+        label = "유튜브 git pull" if slot == "yt" else f"유튜브 git pull ({info['label']})"
         started = self.mgr.run_oneshot(
             info["pull"], cmd, label=label, source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
         )
@@ -1691,7 +1815,7 @@ class RunnerGuiApp:
         if self.mgr.is_oneshot_running(info["upload"]):
             return
         cmd = gui_core.build_youtube_upload_command(self.mgr.python_exe, self.yt_dir, profile=info["profile"])
-        label = "유튜브 업로드" if slot != "yt2" else f"유튜브 업로드 ({info['label']})"
+        label = "유튜브 업로드" if slot == "yt" else f"유튜브 업로드 ({info['label']})"
         self.mgr.run_oneshot(
             info["upload"], cmd, label=label, source=gui_core.SOURCE_YOUTUBE, cwd=self.yt_dir,
         )
@@ -1701,6 +1825,9 @@ class RunnerGuiApp:
 
     def do_yt2_stop(self) -> None:
         self._do_yt_stop("yt2")
+
+    def do_yt3_stop(self) -> None:
+        self._do_yt_stop("yt3")
 
     def _do_yt_stop(self, slot: str = "yt") -> None:
         self._set_yt_stop(slot, True)
@@ -1724,7 +1851,7 @@ class RunnerGuiApp:
             threading.Thread(target=self._yt_poll_cdp_once, daemon=True).start()
 
     def _yt_poll_cdp_once(self) -> None:
-        for slot in ("yt", "yt2"):
+        for slot in self._yt_slots():
             info = self._yt_slot_info(slot)
             try:
                 up = gui_core.check_cdp(info["port"])
@@ -1782,11 +1909,12 @@ class RunnerGuiApp:
         self.yt_source = "saved"
         self._yt_cdp = None
         self._yt2_cdp = None
+        self._yt3_cdp = None
         self._yt_signature = None
         self.yt_view = None
         self.refresh_youtube(force=True)
         note = "gui_config.json 저장" if saved else "gui_config.json 저장 실패"
-        self._yt_log(f"유튜브 폴더 설정: {self.yt_dir} (CDP {self.yt_port} / {self.yt2_port}, {note})", "INFO" if saved else "WARN")
+        self._yt_log(f"유튜브 폴더 설정: {self.yt_dir} (CDP {self.yt_port} / {self.yt2_port} / {self.yt3_port}, {note})", "INFO" if saved else "WARN")
         return True
 
     def _on_yt_upload_finished(self, rc, slot: str = "yt") -> None:

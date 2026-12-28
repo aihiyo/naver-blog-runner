@@ -1053,23 +1053,31 @@ class ProcessManagerYoutubeTests(unittest.TestCase):
 
 
 class YoutubeProfileCoreTests(unittest.TestCase):
-    """9226(maum · 마음대로원하는대로) / 9228(jjaljom · 짤좀봐) 프로필 인식·명령·크롬 열기."""
+    """9226(maum · 마음대로원하는대로) / 9228(jjaljom · 짤좀봐) / 9230(hasine · 하씨네 장터) 프로필 인식·명령·크롬 열기."""
 
     def test_youtube_profiles_defaults_without_channels_map(self):
         profiles = gui_core.youtube_profiles(Path("/tmp/nothing-here"), {})
-        self.assertEqual([p["key"] for p in profiles], ["maum", "jjaljom"])
+        self.assertEqual([p["key"] for p in profiles], ["maum", "jjaljom", "hasine"])
         self.assertEqual(profiles[0]["port"], 9226)
         self.assertEqual(profiles[1]["port"], 9228)
+        self.assertEqual(profiles[2]["port"], 9230)
         self.assertTrue(profiles[0]["is_default"])
         self.assertFalse(profiles[1]["is_default"])
+        self.assertFalse(profiles[2]["is_default"])
         self.assertEqual(profiles[0]["label"], "마음대로원하는대로")
         self.assertEqual(profiles[1]["label"], "짤좀봐")
+        self.assertEqual(profiles[2]["label"], "하씨네 장터")
         self.assertEqual(profiles[1]["start_chrome_bat"], "start_chrome_jjaljom.bat")
         self.assertIn("chrome_youtube_jjaljom_profile", profiles[1]["chrome_profile_dir"])
         self.assertEqual(profiles[1]["expected_channel"], "짤좀봐")
         self.assertEqual(profiles[1]["account_hint"], "gkwlgh2024@gmail.com")
+        self.assertEqual(profiles[2]["start_chrome_bat"], "start_chrome_hasine.bat")
+        self.assertIn("chrome_youtube_hasine_profile", profiles[2]["chrome_profile_dir"])
+        self.assertEqual(profiles[2]["expected_channel"], "하씨네")
+        self.assertEqual(profiles[2]["account_hint"], "gkwlgh0513@gmail.com")
         self.assertIs(gui_core.youtube_default_profile(profiles)["key"], "maum")
         self.assertEqual(gui_core.youtube_alt_profile(profiles)["key"], "jjaljom")
+        self.assertEqual(gui_core.youtube_hasine_profile(profiles)["key"], "hasine")
 
     def test_youtube_profiles_legacy_top_level_values_apply_to_default(self):
         cfg = {
@@ -1108,12 +1116,16 @@ class YoutubeProfileCoreTests(unittest.TestCase):
             cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
             ycfg = gui_core.read_youtube_config(yt)
             profiles = gui_core.youtube_profiles(yt, ycfg)
-            self.assertEqual(len(profiles), 2)
+            self.assertEqual(len(profiles), 3)
             self.assertEqual(profiles[0]["port"], 9226)
             self.assertEqual(profiles[1]["port"], 9228)
             self.assertEqual(profiles[1]["debug_url"], "http://127.0.0.1:9228")
             self.assertEqual(profiles[1]["expected_channel"], "짤좀봐")
             self.assertEqual(profiles[1]["config"]["chrome_debug_url"], "http://127.0.0.1:9228")
+            self.assertEqual(profiles[2]["port"], 9230)
+            self.assertEqual(profiles[2]["debug_url"], "http://127.0.0.1:9230")
+            self.assertEqual(profiles[2]["expected_channel"], "하씨네")
+            self.assertEqual(profiles[2]["start_chrome_bat"], "start_chrome_hasine.bat")
 
     def test_youtube_commands_profile_flags(self):
         yt = Path("/tmp/youtube-uploader")
@@ -1132,6 +1144,14 @@ class YoutubeProfileCoreTests(unittest.TestCase):
         )
         default = gui_core.youtube_default_profile(gui_core.youtube_profiles(yt, {}))
         self.assertEqual(gui_core.build_youtube_upload_command(sys.executable, yt, default), base)
+        hasine = gui_core.youtube_hasine_profile(gui_core.youtube_profiles(yt, {}))
+        self.assertEqual(
+            gui_core.build_youtube_upload_command(sys.executable, yt, hasine), base + ["--profile", "hasine"],
+        )
+        self.assertEqual(
+            gui_core.build_youtube_check_command(sys.executable, yt, hasine),
+            base + ["--profile", "hasine", "--check"],
+        )
 
     def test_open_youtube_chrome_profile_uses_jjaljom_bat_and_port(self):
         launched = {}
@@ -1191,6 +1211,32 @@ class YoutubeProfileCoreTests(unittest.TestCase):
             )
             self.assertFalse(ok_bad)
             self.assertIn("알 수 없는", msg_bad)
+
+    def test_open_youtube_chrome_profile_uses_hasine_bat_and_port(self):
+        launched = {}
+
+        def fake_popen(cmd, **kw):
+            launched["cmd"] = cmd
+            return SimpleNamespace(pid=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yt = make_youtube_tree(tmp)
+            bat = yt / "start_chrome_hasine.bat"
+            bat.write_text("@echo off\n", encoding="utf-8")
+            hasine = gui_core.youtube_hasine_profile(gui_core.youtube_profiles(yt, gui_core.read_youtube_config(yt)))
+            ports = []
+            ok, msg = gui_core.open_youtube_chrome(
+                yt, popen=fake_popen, platform_name="nt",
+                exists=lambda p: p == str(bat),
+                cdp_checker=lambda port: (ports.append(port) or False),
+                profile=hasine,
+            )
+            self.assertTrue(ok, msg)
+            self.assertEqual(ports, [9230])
+            self.assertEqual(launched["cmd"], ["cmd", "/c", str(bat)])
+            self.assertIn("CDP 9230", msg)
+            self.assertIn("start_chrome_hasine.bat", msg)
+            self.assertIn("하씨네 장터", msg)
 
     def test_collect_youtube_jobs_profile_field(self):
         with tempfile.TemporaryDirectory() as tmp:
