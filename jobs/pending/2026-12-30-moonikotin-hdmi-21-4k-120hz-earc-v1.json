@@ -1,0 +1,266 @@
+{
+  "id": "2026-12-30-moonikotin-hdmi-21-4k-120hz-earc-v1",
+  "account": "moonikotin",
+  "mode": "draft",
+  "category": "",
+  "title": "HDMI 2.1 케이블과 4K 120Hz 조건, eARC 연결",
+  "tags": [
+    "#HDMI2.1",
+    "#HDMI케이블",
+    "#4K120Hz",
+    "#eARC",
+    "#TV연결",
+    "#게임모니터"
+  ],
+  "body": [
+    {
+      "type": "p",
+      "text": "주말에 거실 TV에 게임기와 사운드바를 새로 연결한 30~40대 직장인이라면"
+    },
+    {
+      "type": "p",
+      "text": "분명 4K 120Hz TV를 샀는데 화면 설정에 60Hz까지만 뜨거나 소리가 TV 스피커로만 나서 당황한 적 있을 거예요."
+    },
+    {
+      "type": "p",
+      "text": "상자에서 나온 HDMI 선을 그대로 꽂았는데 원하는 화면이 안 나오는 경우가 정말 많습니다."
+    },
+    {
+      "type": "p",
+      "text": "이 글은 연말에 TV와 사운드바, 게임기를 한 번에 정리하려는 분들을 위해 HDMI 2.1과 케이블 확인법을 정리했습니다."
+    },
+    {
+      "type": "image",
+      "files": [
+        "assets/hdmi-tv-1230.png"
+      ]
+    },
+    {
+      "type": "h",
+      "text": "HDMI 2.1 케이블이면 4K 120Hz가 다 될까요?"
+    },
+    {
+      "type": "p",
+      "text": "아니요. 영상을 보내는 기기와 케이블, TV 포트 세 가지 조건이 모두 맞아야 나옵니다."
+    },
+    {
+      "type": "p",
+      "text": "HDMI 포럼이 정한 HDMI 2.1은 대역폭이 최대 48Gbps로, 4K 120Hz와 8K 60Hz를 다룹니다."
+    },
+    {
+      "type": "p",
+      "text": "그래서 케이블 이름도 일반 HDMI가 아니라 Ultra High Speed HDMI여야 해요."
+    },
+    {
+      "type": "p",
+      "text": "HDMI 2.1 포트가 있는 TV라도 연결된 셋톱박스가 4K 60Hz까지만 보내면 60Hz로 떨어집니다."
+    },
+    {
+      "type": "p",
+      "text": "이때 화면은 연결된 기기 가운데 가장 낮은 쪽 기준에 맞춰집니다."
+    },
+    {
+      "type": "p",
+      "text": "TV 설명서에서 어느 HDMI 포트가 4K 120Hz를 받치는지 먼저 확인해 두세요."
+    },
+    {
+      "type": "p",
+      "text": "기기마다 HDMI 고급 모드를 켜야 4K 120Hz 조건이 열리는 경우도 있습니다."
+    },
+    {
+      "type": "p",
+      "text": "이 메뉴 이름은 제조사마다 달라서 TV 설명서의 HDMI 항목을 보는 게 정확해요."
+    },
+    {
+      "type": "p",
+      "text": "HDMI 2.1에는 VRR과 ALLM처럼 게임용 기능도 함께 들어갑니다."
+    },
+    {
+      "type": "p",
+      "text": "VRR은 화면이 찢어지거나 끊기는 현상을 줄여 주고, ALLM은 게임기를 켜면 저지연 모드로 자동 전환합니다."
+    },
+    {
+      "type": "image",
+      "files": [
+        "assets/hdmi-port-1230.png"
+      ]
+    },
+    {
+      "type": "h",
+      "text": "케이블은 어떻게 구분해서 골라야 할까요?"
+    },
+    {
+      "type": "p",
+      "text": "같은 HDMI 모양이어도 등급마다 보낼 수 있는 대역폭이 다릅니다."
+    },
+    {
+      "type": "p",
+      "text": "HDMI 포럼은 High Speed를 최대 10.2Gbps, 4K 30Hz까지로 안내합니다."
+    },
+    {
+      "type": "p",
+      "text": "Premium High Speed는 18Gbps로 4K 60Hz와 HDR을 받쳐 주는 인증 등급이에요."
+    },
+    {
+      "type": "p",
+      "text": "Ultra High Speed는 48Gbps로 4K 120Hz와 8K 60Hz를 지원합니다."
+    },
+    {
+      "type": "p",
+      "text": "HDMI 2.2와 함께 나온 Ultra96은 96Gbps라 4K 240Hz까지 다룹니다."
+    },
+    {
+      "type": "p",
+      "text": "4K 120Hz TV와 게임기라면 Ultra High Speed 케이블 하나면 충분해요."
+    },
+    {
+      "type": "p",
+      "text": "케이블 외피에 등급 이름이 적혀 있고, 포장에는 인증 라벨과 QR 코드가 붙어 있습니다."
+    },
+    {
+      "type": "p",
+      "text": "Ultra High Speed 케이블은 HDMI 포럼 인증 시험소 시험을 반드시 통과해야 합니다."
+    },
+    {
+      "type": "p",
+      "text": "라벨의 QR을 휴대폰으로 찍으면 정품 인증 여부를 바로 확인할 수 있습니다."
+    },
+    {
+      "type": "p",
+      "text": "라벨 없이 4K 지원만 적힌 선은 등급 이름이 아니라서 기준으로 삼기 어렵습니다."
+    },
+    {
+      "type": "table",
+      "rows": [
+        [
+          "케이블 등급",
+          "대역폭",
+          "지원 화면"
+        ],
+        [
+          "Premium High Speed",
+          "18Gbps",
+          "4K 60Hz·HDR"
+        ],
+        [
+          "Ultra High Speed",
+          "48Gbps",
+          "4K 120Hz·8K 60Hz"
+        ]
+      ]
+    },
+    {
+      "type": "p",
+      "text": "표처럼 필요한 화면에 맞춰 등급을 고르면 케이블 값을 아낄 수 있어요."
+    },
+    {
+      "type": "h",
+      "text": "eARC 사운드바는 아무 포트에 꽂아도 될까요?"
+    },
+    {
+      "type": "p",
+      "text": "아니요. TV에서 eARC나 ARC라고 표시된 포트에 꽂아야 합니다."
+    },
+    {
+      "type": "p",
+      "text": "eARC는 TV 소리를 사운드바나 AV 리시버로 보내는 통로예요."
+    },
+    {
+      "type": "p",
+      "text": "HDMI 포럼 안내 기준으로 최대 192kHz 24비트 음질을 보내고, 비압축 5.1과 7.1 채널을 다룹니다."
+    },
+    {
+      "type": "p",
+      "text": "돌비 애트모스와 DTS:X, 돌비 트루HD 같은 음향 포맷도 선 하나로 넘어가요."
+    },
+    {
+      "type": "p",
+      "text": "기존 ARC는 PCM 2채널이나 돌비 디지털 5.1 정도가 한계였습니다."
+    },
+    {
+      "type": "p",
+      "text": "넷플릭스나 블루레이에서 애트모스를 들으려면 eARC 연결이 필요해요."
+    },
+    {
+      "type": "p",
+      "text": "eARC를 쓰려면 TV의 HDMI-CEC 기능도 켜져 있어야 합니다."
+    },
+    {
+      "type": "p",
+      "text": "삼성 TV는 애니넷+(Anynet+), 다른 브랜드는 제조사별 이름으로 불립니다."
+    },
+    {
+      "type": "p",
+      "text": "TV 설정에서 오디오 출력을 TV 스피커에서 외부 사운드바로 바꾸는 것도 잊지 마세요."
+    },
+    {
+      "type": "p",
+      "text": "eARC 대역폭을 받쳐 주는 건 Ultra High Speed 이상 케이블입니다."
+    },
+    {
+      "type": "p",
+      "text": "HDMI 포럼은 고속 케이블로도 eARC가 될 수는 있지만 인증은 안 됐다고 적어 둡니다."
+    },
+    {
+      "type": "image",
+      "files": [
+        "assets/hdmi-play-1230.png"
+      ]
+    },
+    {
+      "type": "h",
+      "text": "실사용자 후기에서 가장 많이 나오는 실수는?"
+    },
+    {
+      "type": "p",
+      "text": "커뮤니티 후기에서 가장 자주 보이는 건 예전에 쓰던 HDMI 선을 그대로 쓴 경우입니다."
+    },
+    {
+      "type": "p",
+      "text": "셋톱박스나 콘솔 상자에 들어 있던 기본 선은 등급이 낮을 때가 많아요."
+    },
+    {
+      "type": "p",
+      "text": "두 번째는 TV HDMI 입력 설정의 고급 모드를 켜지 않은 경우입니다."
+    },
+    {
+      "type": "p",
+      "text": "같은 TV라도 이 설정을 켜야 4K 120Hz 조건이 갖춰지는 모델이 있습니다."
+    },
+    {
+      "type": "p",
+      "text": "세 번째는 모니터나 TV 주사율만 올리고 케이블과 소스 기기를 그대로 둔 경우죠."
+    },
+    {
+      "type": "p",
+      "text": "세 가지 조건이 함께 맞아야 해서 하나만 바꿔선 안 되는 경우가 많습니다."
+    },
+    {
+      "type": "p",
+      "text": "긴 HDMI 선을 벽 안으로 넣을 땐 길이별 지원 범위를 제품 설명서에서 확인하는 게 좋습니다."
+    },
+    {
+      "type": "list",
+      "items": [
+        "소스 기기(PC·콘솔) 설명서에서 4K 120Hz 출력 지원 확인",
+        "케이블 외피의 Ultra High Speed 표기와 인증 라벨 확인",
+        "TV 설명서에서 해당 HDMI 포트의 4K 120Hz 지원 확인",
+        "TV 입력 설정에서 HDMI 고급 모드를 켜고 120Hz로 변경",
+        "사운드바는 eARC 포트에 꽂고 오디오 출력을 외부 기기로 전환"
+      ]
+    },
+    {
+      "type": "quote",
+      "text": "비싼 선을 사기 전에 포트와 설정부터 확인하세요"
+    },
+    {
+      "type": "p",
+      "text": "HDMI 포럼 케이블 안내와 삼성전자 고객지원 문서를 기준으로 정리했습니다."
+    },
+    {
+      "type": "p",
+      "text": "설정 메뉴 이름은 기기마다 다르니 사용 중인 TV 설명서를 한 번 더 확인해 보세요."
+    }
+  ],
+  "notes": "IT·가전 정보성 — HDMI 2.1과 4K 120Hz 조건, eARC. 출처: HDMI.org 'HDMI Cable Overview'·'Ultra High Speed HDMI Cable'(High Speed 10.2Gbps·4K30, Premium High Speed 18Gbps·4K60 HDR, Ultra High Speed 48Gbps·4K120/8K60, Ultra96 96Gbps·4K240 4:4:4, Ultra High Speed 필수 인증·라벨 QR), HDMI Forum HDMI 2.1 발표(48Gbps, 8K60·4K120, Dynamic HDR·eARC·VRR·ALLM·QFT·QMS, 하위 호환), Dolby eARC 안내(192kHz 24비트, 비압축 5.1/7.1, Dolby Atmos·TrueHD·DTS-HD MA·DTS:X), 삼성전자 고객지원 문서(Ultra High Speed 케이블 4K 50/60/100/120·8K 50/60, 인증 라벨·QR·HDMI Cable Certification 앱, ARC PCM 2ch·Dolby Digital 5.1·HDMI 1.4 이상, Anynet+ HDMI-CEC 필요). 이미지 3장(생성: hdmi-tv/hdmi-port/hdmi-play, Pillow로 900px·EXIF/ICC/C2PA 제거 PNG). 참고 링크: https://www.hdmi.org/resource/cables , https://www.hdmi.org/spec2sub/ultrahdmicables , https://www.dolby.com/experience/home-entertainment/articles/hdmi-2.1-arc-and-earc-explained , https://www.samsung.com/be_fr/support/tv-audio-video/quel-cable-utiliser-pour-le-hdmi-2/ , https://netintnote.co.kr/hdmi-케이블-종류/"
+}
